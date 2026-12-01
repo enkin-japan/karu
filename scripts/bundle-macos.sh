@@ -38,6 +38,9 @@ cp -R "$SPARKLE_FW" "$APP_DIR/Contents/Frameworks/"
 # LSEnvironment MallocSpaceEfficient=1（M17 收尾评估，docs/M17-QUALITY-REPORT.md 第 11 节）：
 # 让分配器把空闲页标成可回收，常驻内存降 8–50 MB；只在经 LaunchServices 启动时生效
 # （Finder / Dock / open -a / Sparkle 重启），运行功能的子进程会滤掉（RunPlanBuilder.appOnlyEnvironment）。
+# NS…UsageDescription（G6，docs/IMPORTS-AND-EDITING-PLAN.md）：补全读文档旁边的文件、运行功能的子进程读被导入的文件时，
+# 系统在“文稿”“桌面”“下载”、外接卷、网络卷上弹出的授权框会显示这句用途说明。只放英文：包里一旦出现 .lproj，
+# AppKit 自带的界面文字（打开/保存面板、Sparkle）会从英文改跟系统语言，那是另一项决定。
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -109,6 +112,16 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 		<key>MallocSpaceEfficient</key>
 		<string>1</string>
 	</dict>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Karu reads other files in this folder to complete names from them and to run your programs.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Karu reads other files in this folder to complete names from them and to run your programs.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Karu reads other files in this folder to complete names from them and to run your programs.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Karu reads other files on this volume to complete names from them and to run your programs.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Karu reads other files on this volume to complete names from them and to run your programs.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSPrincipalClass</key>

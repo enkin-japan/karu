@@ -172,6 +172,9 @@ Python、Node（CommonJS，含 `../`）、Node 运行 TypeScript、C（输出写
 三语需要在包里加 `InfoPlist.strings`；加之前先确认它不会改变现有界面的语言选择，
 会的话只放英文。包标识和签名流程不动。
 
+结论（2026-12-01）：只放英文。现在的包里没有任何 `.lproj`，AppKit 自带的界面文字（打开和保存面板、Sparkle 的对话框）因此是英文；
+一旦加入 `ja.lproj` 等目录，这些文字会改跟系统语言。那是界面语言的另一项决定，不在本方案里做。
+
 ### G7 收尾
 
 - 三语 README 的运行、补全两段；`ARCHITECTURE.md` 第 6 节和导入一节；`HIGHLIGHT-AND-COMPLETION-PLAN.md` §9
