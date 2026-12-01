@@ -28,15 +28,20 @@ rules say they must.
   items first. After a dot, it lists the members of the preceding value, using
   inferred types for Python and JavaScript/TypeScript, and declared types for C,
   C++, Swift, Go, Rust, Java and C#. It also completes import statements,
-  including modules from a Python virtual environment or `node_modules`
+  including modules from a Python virtual environment or `node_modules`. For
+  a saved file outside any project folder, Karu also resolves imports from the
+  files next to it; macOS may ask for access to Documents, Desktop or Downloads
+  the first time
 - All of this runs inside Karu's own process: there is no language server or
   helper process, and Karu never executes project code to learn about it
 - Project folders: add folders in Settings › Code › Project Folders…; Karu
   indexes them in the background. Completion then uses symbols from your other
   files, and Edit › Workspace Symbols… (⌘T) jumps to any symbol in those files
-- Run (⌘R, stop with ⌘.): runs the current text, saved or not, as a
-  single-file program in Python, JavaScript, TypeScript, Bash, C, C++, Swift,
-  Go, Rust, Java or C#. Output appears in a panel below the editor, and the
+- Run (⌘R, stop with ⌘.): runs the current file as a single-file program in
+  Python, JavaScript, TypeScript, Bash, C, C++, Swift, Go, Rust, Java or C#. A
+  saved file runs from where it is, so it can import files next to it; unsaved
+  changes are saved first. An untitled document runs as a temporary copy and is
+  never saved. Output appears in a panel below the editor, and the
   program can read input you type there. For each language, the toolchain can be
   one that Karu installs through Settings › Run (Python, Node.js, Go, Temurin JDK,
   .NET SDK, Zig for C/C++; fixed versions with checksum-verified downloads, kept
@@ -45,8 +50,10 @@ rules say they must.
   Rust use the toolchain already installed on the system
 - Jump to Symbol (⌘⇧O), one-key formatting for JSON/JSONL/XML/plist (⌥⇧F)
 - Comment toggle (⌘/), line move/duplicate/delete (⌥↑↓ / ⇧⌥↑↓ / ⌘⇧K),
-  auto-closing brackets/quotes with selection wrapping, bracket-pair highlight
-  & jump (⌘⇧\)
+  auto-closing brackets/quotes (language-aware string prefixes such as Python
+  `f"`) with selection wrapping, bracket-pair highlight & jump (⌘⇧\)
+- Keeps space below the cursor while you type: the caret stays above two thirds
+  of the window (Settings › Editing, on by default)
 - Command palette (⌘⇧P)
 - Plain-text-only paste (rich formatting stripped at the door)
 - Automatic encoding detection + manual reopening with an encoding fallback;
