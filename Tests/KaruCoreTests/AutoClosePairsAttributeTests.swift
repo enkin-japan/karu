@@ -35,4 +35,43 @@ struct AutoClosePairsAttributeTests {
         let font = tv.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
         #expect(font?.pointSize == 13)
     }
+
+    /// The text view passes its language and the caret line's prefix to
+    /// `decide` (G1): Python `f"` pairs, Rust lifetimes don't, and a quote
+    /// typed inside an open string on a later line closes it.
+    @Test func insertTextFeedsLanguageAndLinePrefix() {
+        let tv = makeTextView()
+        tv.languageIdentifier = "python"
+        tv.string = "x = 1\ny = f"
+        tv.setSelectedRange(NSRange(location: 11, length: 0))
+        tv.insertText("\"", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(tv.string == "x = 1\ny = f\"\"")
+        #expect(tv.selectedRange() == NSRange(location: 12, length: 0))
+
+        tv.languageIdentifier = "rust"
+        tv.string = "fn f(x: &"
+        tv.setSelectedRange(NSRange(location: 9, length: 0))
+        tv.insertText("'", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(tv.string == "fn f(x: &'")
+
+        tv.languageIdentifier = ""
+        tv.string = "a\n\"abc."
+        tv.setSelectedRange(NSRange(location: 7, length: 0))
+        tv.insertText("\"", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(tv.string == "a\n\"abc.\"")
+    }
+
+    /// Past `linePrefixLimit` the line is not scanned: the decision falls back
+    /// to the adjacent characters, so a prefix quote still pairs.
+    @Test func longLinesAreNotScanned() {
+        let tv = makeTextView()
+        tv.languageIdentifier = "python"
+        let filler = String(repeating: "a ", count: EditorTextView.linePrefixLimit)
+        tv.string = filler + "f"
+        let end = (tv.string as NSString).length
+        tv.setSelectedRange(NSRange(location: end, length: 0))
+        tv.insertText("\"", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(tv.string == filler + "f\"\"")
+        #expect(tv.selectedRange() == NSRange(location: end + 1, length: 0))
+    }
 }

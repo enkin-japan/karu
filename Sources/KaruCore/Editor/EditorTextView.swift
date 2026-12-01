@@ -63,7 +63,15 @@ public enum IndentEngine {
     /// Return key: insert a newline that inherits the current line's leading
     /// whitespace, plus one extra indent level when the text before the caret
     /// ends with an opening bracket or colon.
-    public static func newline(text: String, selection: NSRange, width: Int, usesSpaces: Bool) -> IndentEdit {
+    ///
+    /// - An opener directly followed by its closer (`{|}`, `[|]`, `(|)`)
+    ///   expands to three lines in one edit: the caret lands on an indented
+    ///   middle line and the closer drops to its own line at the original indent.
+    /// - `languageIdentifier`: `nil` means "unknown" and keeps the colon rule.
+    ///   Plain text (`""`, the app's real Plain Text id) and Markdown skip the
+    ///   colon rule — `Note:` in prose is not a block opener.
+    public static func newline(text: String, selection: NSRange, width: Int, usesSpaces: Bool,
+                               languageIdentifier: String? = nil) -> IndentEdit {
         let ns = text as NSString
         let unit = indentUnit(width: width, usesSpaces: usesSpaces)
         let caretLine = ns.lineRange(for: NSRange(location: selection.location, length: 0))
@@ -74,8 +82,33 @@ public enum IndentEngine {
         let before = ns.substring(with: NSRange(location: caretLine.location, length: beforeLen))
         let trimmed = trimTrailingWhitespace(before)
 
+        // Bracket expansion: only when the closer sits immediately after the
+        // caret/selection (`{| }` keeps the plain behaviour).
+        let afterIndex = selection.location + selection.length
+        if let last = trimmed.last, let close = AutoClosePairs.openToClose[last],
+           afterIndex < ns.length,
+           ns.substring(with: NSRange(location: afterIndex, length: 1)) == String(close) {
+            let firstPart = "\n" + leading + unit
+            let replacement = firstPart + "\n" + leading
+            return IndentEdit(
+                range: selection,
+                replacement: replacement,
+                selection: NSRange(location: selection.location + (firstPart as NSString).length, length: 0)
+            )
+        }
+
+        let colonOpens: Bool
+        switch languageIdentifier?.lowercased() {
+        case nil: colonOpens = true
+        case "markdown": colonOpens = false
+        // Plain Text is prose (`Note:`) or code not classified yet: an untitled
+        // buffer is ranked only after about three lines, and `def f():` on its
+        // first line must still indent.
+        case "": colonOpens = startsWithPythonBlockKeyword(trimmed)
+        default: colonOpens = true
+        }
         var newIndent = leading
-        if let last = trimmed.last, "{[(:".contains(last) {
+        if let last = trimmed.last, "{[(".contains(last) || (last == ":" && colonOpens) {
             newIndent += unit
         }
 
@@ -89,6 +122,18 @@ public enum IndentEngine {
     }
 
     // MARK: Helpers
+
+    private static let pythonBlockKeywords: Set<Substring> = [
+        "def", "class", "if", "elif", "else", "for", "while", "try", "except",
+        "finally", "with", "match", "case", "async",
+    ]
+
+    /// Whether `line`'s first word is a Python compound-statement keyword
+    /// (case-sensitive, so the prose "For example:" does not match).
+    static func startsWithPythonBlockKeyword(_ line: String) -> Bool {
+        let body = line.drop { $0 == " " || $0 == "\t" }
+        return pythonBlockKeywords.contains(body.prefix { $0.isLetter || $0 == "_" })
+    }
 
     /// One indentation unit: `width` spaces, or a single tab.
     public static func indentUnit(width: Int, usesSpaces: Bool) -> String {
@@ -934,6 +979,9 @@ public final class EditorTextView: NSTextView {
     /// character is not one we pair. Every mutation goes through the undo-aware
     /// `shouldChangeText` → `replaceCharacters` → `didChangeText` channel so the
     /// change coalesces into the undo stack and fires the usual notifications.
+    /// Longest caret-line prefix (UTF-16 units) handed to `AutoClosePairs.decide`.
+    static let linePrefixLimit = 4_096
+
     public override func insertText(_ string: Any, replacementRange: NSRange) {
         // Extract the committed plain string from either payload form.
         let typed: String
@@ -959,11 +1007,27 @@ public final class EditorTextView: NSTextView {
         let before = character(at: target.location - 1, in: ns)
         let after = character(at: target.location + target.length, in: ns)
 
+        // The caret line's text before the caret feeds the string-state and
+        // prefix rules; only quotes need it, and never beyond this one line.
+        // A caret further than `linePrefixLimit` into its line (a minified
+        // file, single-line JSON) gets no prefix: `decide` then judges by the
+        // adjacent characters alone instead of scanning megabytes per keystroke.
+        var linePrefix: String?
+        if !hasSelection, let ch = typed.first, AutoClosePairs.quotes.contains(ch),
+           target.location <= ns.length {
+            let lineStart = ns.lineRange(for: NSRange(location: target.location, length: 0)).location
+            if target.location - lineStart <= Self.linePrefixLimit {
+                linePrefix = ns.substring(with: NSRange(location: lineStart, length: target.location - lineStart))
+            }
+        }
+
         let decision = AutoClosePairs.decide(typed: typed,
                                              charBefore: before,
                                              charAfter: after,
                                              hasSelection: hasSelection,
-                                             charBefore2: character(at: target.location - 2, in: ns))
+                                             charBefore2: character(at: target.location - 2, in: ns),
+                                             languageIdentifier: languageIdentifier,
+                                             linePrefix: linePrefix)
         switch decision {
         case .passthrough:
             super.insertText(string, replacementRange: replacementRange)
@@ -1096,7 +1160,8 @@ public final class EditorTextView: NSTextView {
             text: string,
             selection: selectedRange(),
             width: currentWidth,
-            usesSpaces: indentSettings.usesSpaces
+            usesSpaces: indentSettings.usesSpaces,
+            languageIdentifier: languageIdentifier
         ))
     }
 
