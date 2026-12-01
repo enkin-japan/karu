@@ -9,7 +9,7 @@
 
 ## 导入与编辑体验改进方案（2026-12-01）
 
-状态：✅ G1–G7 全部完成并提交（[IMPORTS-AND-EDITING-PLAN.md](IMPORTS-AND-EDITING-PLAN.md)），2026-12-01 已装本机（仍是 0.14.0 / 28，本地构建未公证）。用户实机试用后回复「没问题，推送更新」（2026-12-01，具体试了清单里的哪几项没有说明），同日推送；未发布。
+状态：✅ G1–G7 全部完成并提交（[IMPORTS-AND-EDITING-PLAN.md](IMPORTS-AND-EDITING-PLAN.md)），2026-12-01 已装本机（仍是 0.14.0 / 28，本地构建未公证）。用户实机试用后回复「没问题，推送更新」（2026-12-01，具体试了清单里的哪几项没有说明），同日推送；2026-12-02 用户说「发布」，已随 **v0.15.0 / 29** 发布。
 
 - **起因（用户 2026-12-01）：**⌘R 运行已保存的文件导入不了相邻文件；问到补全不读相邻文件的原因；
   Python `f` 之后的引号不自动闭合；光标写到视窗底部后滚动不够及时。
@@ -114,6 +114,22 @@
       测试：视窗相关的 9 个用例各在底部边距 0 和 16 下跑一遍；对照组使用与编辑器相同的边距；修正了“上方三分之二内不滚动”用例里多算一行的算术。
     - 验证：`bash scripts/test.sh` 2038 项全部通过，`scripts/visual-smoke.sh` 通过。本机行为不变（边距为 0），所以没有重装；已装的构建比这次修复早一个提交。
     - 未验证：真实的 macOS 26 机器。16 pt 这个数是从 CI 的失败数值反推并在本机模拟吻合的，没有在 macOS 26 上直接读到。
+
+  - **v0.15.0 发布（2026-12-02，主会话，按 `RELEASE.md` 阶段二）**。
+    - **版本。**`scripts/bundle-macos.sh` 0.14.0 / 28 → 0.15.0 / 29，提交 `94f308b`，标签 `v0.15.0` 指向它。工具链清单评估后不更新，沿用现有版本。
+    - **预检。**`scripts/preflight.sh` 在干净的 `94f308b` 上通过：2038 项测试；视觉冒烟通过；内存基准空文档 20.2 MB、1 MB JSON 23.4、10 MB Python 45.1、两个 1000 行样本 22.8 / 22.9。
+      这次是清晨测的，数字回到低位；前一晚同一份代码测得 24.5 / 38.9 / 61.0。与“数字随显示器是否点亮而变”的猜测一致，仍只是旁证。
+    - **发布脚本。**签名探路（临时副本）与 `release-macos.sh --check` 通过后运行 `release-macos.sh`，六步全部完成：公证请求 `72dd57db-3bd7-4fe0-9e7b-4727313991e2` Accepted，票据已装订，
+      Gatekeeper 终验 `Notarized Developer ID`。Sparkle `sign_update` 2.9.4，版本、修订、校验值与 `Package.resolved` 一致。
+    - **产物核对。**app 为 0.15.0 / 29，包标识未变，`codesign --verify --deep --strict` 通过，包内没有密钥类文件。
+      `Karu.zip` 5,295,974 字节，SHA-256 `bc99dae6…54bfe5b`；`Karu.dmg` SHA-256 `3fc4f975…6446bcf8d`。appcast 的版本、build、下载地址（`…/download/v0.15.0/Karu.zip`）、长度与 ZIP 一致，
+      EdDSA 签名校验通过，改一个字符后的签名被拒绝。解压 ZIP 核对其中的 app 版本、票据与 Gatekeeper 结果。DMG 已签名但没有单独公证，与以往相同。
+    - **上线。**推送 `main` 与标签，GitHub 发布“Karu v0.15.0”挂 `Karu.dmg`、`Karu.zip`、`appcast.xml`，为 Latest。发布说明三语（`build/release-notes-v0.15.0.md`，不入库），
+      经 polish-writing 润色后逐句核对，代码片段与数字未变。
+    - **线上核对。**`releases/latest/download/appcast.xml` 与本地逐字节一致，解析为 0.15.0 / 29；线上 ZIP 与 DMG 的 SHA-256 与本地相同；线上 ZIP 的签名校验通过。
+    - **装本机。**请 Karu 正常退出后替换 `/Applications/Karu.app` 并重新打开，运行路径为 `/Applications/Karu.app/Contents/MacOS/Karu`，版本 0.15.0 / 29，`Notarized Developer ID`。
+    - **CI。**发布提交 `94f308b` 在托管 runner（macOS 26.7.2）上 2038 项全部通过；等它跑完才推送本条记录，避免像上次那样把它的运行顶掉。
+    - **没有做的。**没有从 v0.14.0 实际走一次应用内更新；macOS 13–15 没有测过；Rust、Java 的原地运行仍没有用真实工具链跑过。
 
   - **等用户实机验证的清单**：① ⌘R 运行 `scripts/a.py`、`a.js`、`a.c`，改一个字不保存再按 ⌘R；② 在 `a.py` 里输入 `helper.` 和 `from helper import ` 看补全；
     ③ 把样本文件夹拷到「文稿」里重复 ①②，看授权弹窗（用途说明是英文）以及拒绝后的表现；④ 新开窗口键入 `x = f"`、`def f():` 回车、`{` 回车；
