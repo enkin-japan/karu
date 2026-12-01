@@ -376,15 +376,30 @@ public final class EditorTextView: NSTextView {
     /// commit's own scroll applies the margin once the marked text is gone.
     public override func scrollRangeToVisible(_ range: NSRange) {
         super.scrollRangeToVisible(range)
-        guard caretScrollMarginEnabled, !isTrackingMouse, !hasMarkedText(),
-              let clip = enclosingScrollView?.contentView,
-              let target = lineRect(for: range) else { return }
+        guard caretScrollMarginEnabled, !isTrackingMouse, !hasMarkedText() else { return }
+        // The scroll view's insets can change without the clip view's frame
+        // changing; a no-op when the space already fits.
+        updateBottomOverscroll()
+        guard let shown = unobscuredClipRect, let target = lineRect(for: range) else { return }
         let visible = visibleRect
-        let viewport = NSRect(x: visible.minX, y: clip.bounds.minY,
-                              width: visible.width, height: clip.bounds.height)
+        let viewport = NSRect(x: visible.minX, y: shown.minY, width: visible.width, height: shown.height)
         guard let rect = CaretScrollMargin.scrollRect(target: target, visible: viewport,
                                                       lineHeight: marginLineHeight) else { return }
         scrollToVisible(rect)
+    }
+
+    /// The clip view's bounds less its content insets, in this view's
+    /// coordinates: what the user can actually see. macOS 26 gives the
+    /// editor's scroll view a 16 pt bottom inset on its own (`bounds` and
+    /// `documentVisibleRect` both still include it), and AppKit's own
+    /// scrolling, `scrollToVisible` included, keeps content clear of it.
+    private var unobscuredClipRect: NSRect? {
+        guard let clip = enclosingScrollView?.contentView else { return nil }
+        let insets = clip.contentInsets
+        var rect = clip.bounds
+        rect.origin.y += insets.top
+        rect.size.height = max(0, rect.height - insets.top - insets.bottom)
+        return rect
     }
 
     /// One line's height for the margins: the font's line height at the
@@ -431,8 +446,12 @@ public final class EditorTextView: NSTextView {
     /// viewport (zero when the setting is off). Called when the clip view's
     /// size changes (window resize, run panel, find bar) and on toggling.
     func updateBottomOverscroll() {
+        // `viewportHeight`: the clip view's own height, which the frame is
+        // compared with below. `shownHeight`: less the scroll view's content
+        // insets — the part a third of which stays free.
         let viewportHeight = enclosingScrollView?.contentView.bounds.height ?? 0
-        let wanted = caretScrollMarginEnabled ? CaretScrollMargin.bottomOverscroll(visibleHeight: viewportHeight) : 0
+        let shownHeight = unobscuredClipRect?.height ?? 0
+        let wanted = caretScrollMarginEnabled ? CaretScrollMargin.bottomOverscroll(visibleHeight: shownHeight) : 0
         let diff = wanted - appliedOverscroll
         guard diff != 0 else { return }
         let inset = textContainerInset

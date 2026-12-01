@@ -13,13 +13,25 @@ private final class MarginHarness {
     let textView: EditorTextView
     let scrollView: NSScrollView
 
-    init(lines: Int = 300, contentHeight: CGFloat = 400, enabled: Bool = true) {
+    /// Bottom content insets the window tests run with: none, and the 16 pt
+    /// macOS 26 gives the editor's scroll view on its own (first seen on CI).
+    nonisolated static let insets: [CGFloat] = [0, 16]
+
+    /// `bottomInset` nil keeps whatever the system applies; a value pins the
+    /// scroll view's bottom content inset to it.
+    init(lines: Int = 300, contentHeight: CGFloat = 400, enabled: Bool = true, bottomInset: CGFloat? = nil) {
         _ = NSApplication.shared
         controller = EditorWindowController()
         window = controller.window!
         window.setContentSize(NSSize(width: 600, height: contentHeight))
         textView = controller.textViewForTesting as! EditorTextView
         scrollView = textView.enclosingScrollView!
+        if let bottomInset {
+            var insets = scrollView.contentInsets
+            insets.bottom = bottomInset
+            scrollView.automaticallyAdjustsContentInsets = false
+            scrollView.contentInsets = insets
+        }
         textView.caretScrollMarginEnabled = enabled
         textView.string = (1...lines).map { "line \($0)" }.joined(separator: "\n")
         settle()
@@ -34,8 +46,21 @@ private final class MarginHarness {
         if let lm = textView.layoutManager, let tc = textView.textContainer { lm.ensureLayout(for: tc) }
     }
 
-    var clip: NSRect { scrollView.contentView.bounds }
+    /// The visible part of the document: the clip view's bounds less its
+    /// content insets.
+    var clip: NSRect { Self.unobscured(scrollView) }
+    static func unobscured(_ scrollView: NSScrollView) -> NSRect {
+        let insets = scrollView.contentView.contentInsets
+        var rect = scrollView.contentView.bounds
+        rect.origin.y += insets.top
+        rect.size.height -= insets.top + insets.bottom
+        return rect
+    }
     var length: Int { (textView.string as NSString).length }
+    /// For failure messages: what the scroll view looks like on this system.
+    var geometry: String {
+        "bounds \(scrollView.contentView.bounds) shown \(clip) insets \(scrollView.contentView.contentInsets) frame \(textView.frame)"
+    }
 
     /// Height of one line fragment.
     var lineHeight: CGFloat {
@@ -62,7 +87,7 @@ private final class MarginHarness {
     /// Largest scroll offset the clip view allows.
     var maxScrollY: CGFloat {
         let clipView = scrollView.contentView
-        let far = NSRect(origin: NSPoint(x: clip.minX, y: 1e7), size: clip.size)
+        let far = NSRect(origin: NSPoint(x: clipView.bounds.minX, y: 1e7), size: clipView.bounds.size)
         return clipView.constrainBoundsRect(far).minY
     }
 
@@ -104,18 +129,20 @@ private final class ControlHarness {
         EditorTextView.applyLineSpacing(to: textView)
         scrollView.documentView = textView
         window.contentView = scrollView
-        // The editor's scroll view sits above the status bar, clear of the
-        // window's bottom corners; this one would get a safe-area inset.
+        // Same content insets as the editor's scroll view has on this system
+        // (none on macOS 27, a bottom inset on macOS 26); left to itself this
+        // one would get the window's bottom-corner safe area instead.
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentView.automaticallyAdjustsContentInsets = false
-        scrollView.contentView.contentInsets = NSEdgeInsetsZero
+        scrollView.contentInsets = editor.scrollView.contentView.contentInsets
+        scrollView.contentView.contentInsets = editor.scrollView.contentView.contentInsets
         textView.string = editor.textView.string
         textView.layoutManager!.ensureLayout(for: textView.textContainer!)
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         textView.scrollToBeginningOfDocument(nil)
     }
 
-    var clip: NSRect { scrollView.contentView.bounds }
+    var clip: NSRect { MarginHarness.unobscured(scrollView) }
 }
 
 @Suite("Caret scroll margin", .serialized)
@@ -145,8 +172,8 @@ struct CaretScrollMarginTests {
 
     // MARK: Keyboard paths
 
-    @Test func returnAtTheEndKeepsTheCaretOffTheBottom() {
-        let h = MarginHarness()
+    @Test(arguments: MarginHarness.insets) func returnAtTheEndKeepsTheCaretOffTheBottom(inset: CGFloat) {
+        let h = MarginHarness(bottomInset: inset)
         defer { h.close() }
         h.textView.moveToEndOfDocument(nil)
         for i in 0..<25 {
@@ -164,8 +191,8 @@ struct CaretScrollMarginTests {
     /// (The failure the `hasMarkedText` guard prevents needs a text view still
     /// on TextKit 2; `CompletionIMETests.theKeyThatCommitsDoesNotOpenAPopup`
     /// has one and fails without the guard.)
-    @Test func compositionIsNotDisturbedAndTheCommitGetsTheMargin() {
-        let h = MarginHarness()
+    @Test(arguments: MarginHarness.insets) func compositionIsNotDisturbedAndTheCommitGetsTheMargin(inset: CGFloat) {
+        let h = MarginHarness(bottomInset: inset)
         defer { h.close() }
         h.textView.moveToEndOfDocument(nil)
         h.textView.insertNewline(nil)
@@ -181,8 +208,8 @@ struct CaretScrollMarginTests {
         #expect(h.caretFullyVisible())
     }
 
-    @Test func moveToEndOfDocumentLeavesTheLastLineAtTwoThirds() {
-        let h = MarginHarness()
+    @Test(arguments: MarginHarness.insets) func moveToEndOfDocumentLeavesTheLastLineAtTwoThirds(inset: CGFloat) {
+        let h = MarginHarness(bottomInset: inset)
         defer { h.close() }
         h.textView.moveToEndOfDocument(nil)
         #expect(h.caretWithinTwoThirds(), "caret \(h.caretRect) clip \(h.clip)")
@@ -191,15 +218,16 @@ struct CaretScrollMarginTests {
         #expect(h.caretFullyVisible())
     }
 
-    @Test func movingWithinTheUpperTwoThirdsDoesNotScroll() {
-        let h = MarginHarness()
+    @Test(arguments: MarginHarness.insets) func movingWithinTheUpperTwoThirdsDoesNotScroll(inset: CGFloat) {
+        let h = MarginHarness(bottomInset: inset)
         defer { h.close() }
         #expect(h.clip.minY == 0)
-        // Down to just above the two-thirds line: the view must stay put.
-        let rows = Int((h.clip.height * 2 / 3) / h.lineHeight) - 1
+        // Down to the last line whose bottom edge is still above the
+        // two-thirds line (the text starts 8 pt down): the view must stay put.
+        let rows = Int((h.clip.height * 2 / 3 - 8) / h.lineHeight) - 1
         for _ in 0..<rows {
             h.textView.moveDown(nil)
-            #expect(h.clip.minY == 0, "caret \(h.caretRect)")
+            #expect(h.clip.minY == 0, "caret \(h.caretRect) \(h.geometry)")
         }
         // Further down, the view follows with the caret at two thirds.
         for _ in 0..<20 {
@@ -209,8 +237,8 @@ struct CaretScrollMarginTests {
         #expect(h.clip.minY > 0)
     }
 
-    @Test func movingUpKeepsTwoLinesAboveTheCaret() {
-        let h = MarginHarness(lines: 120)
+    @Test(arguments: MarginHarness.insets) func movingUpKeepsTwoLinesAboveTheCaret(inset: CGFloat) {
+        let h = MarginHarness(lines: 120, bottomInset: inset)
         defer { h.close() }
         h.textView.moveToEndOfDocument(nil)
         var steps = 0
@@ -226,8 +254,8 @@ struct CaretScrollMarginTests {
         #expect(h.clip.minY == 0)
     }
 
-    @Test func findStyleJumpLandsWithinTwoThirds() {
-        let h = MarginHarness()
+    @Test(arguments: MarginHarness.insets) func findStyleJumpLandsWithinTwoThirds(inset: CGFloat) {
+        let h = MarginHarness(bottomInset: inset)
         defer { h.close() }
         let ns = h.textView.string as NSString
         let target = ns.range(of: "line 200")
@@ -266,8 +294,8 @@ struct CaretScrollMarginTests {
     /// hook, since a test process cannot feed it a real mouse-up) places the
     /// caret and scrolls it visible. With the mouse down nothing is extended,
     /// so the view stays put; the same call from the keyboard would scroll.
-    @Test func clickingTheBottomLineDoesNotScroll() throws {
-        let h = MarginHarness()
+    @Test(arguments: MarginHarness.insets) func clickingTheBottomLineDoesNotScroll(inset: CGFloat) throws {
+        let h = MarginHarness(bottomInset: inset)
         defer { h.close() }
         let lh = h.lineHeight
         let origin = h.textView.textContainerOrigin
@@ -294,7 +322,7 @@ struct CaretScrollMarginTests {
         let ns = textView.string as NSString
         let clickedLine = ns.lineRange(for: NSRange(location: textView.selectedRange().location, length: 0))
         #expect(ns.substring(with: clickedLine).hasPrefix("line \(row + 1)"))
-        #expect(h.clip.origin == before)
+        #expect(h.clip.origin == before, "\(h.geometry)")
         // The same caret reached from the keyboard keeps a third below it.
         textView.scrollRangeToVisible(textView.selectedRange())
         #expect(h.clip.minY > before.y)
@@ -303,8 +331,8 @@ struct CaretScrollMarginTests {
 
     // MARK: Setting off = AppKit's behaviour
 
-    @Test func offMatchesPlainTextViewScrolling() {
-        let h = MarginHarness(enabled: false)
+    @Test(arguments: MarginHarness.insets) func offMatchesPlainTextViewScrolling(inset: CGFloat) {
+        let h = MarginHarness(enabled: false, bottomInset: inset)
         defer { h.close() }
         let c = ControlHarness(matching: h)
         defer { c.window.close() }
@@ -338,8 +366,8 @@ struct CaretScrollMarginTests {
         #expect(abs(h.textView.frame.height - c.textView.frame.height) < 0.5)
     }
 
-    @Test func onAddsAThirdOfTheViewportAfterTheLastLine() {
-        let h = MarginHarness(enabled: false)
+    @Test(arguments: MarginHarness.insets) func onAddsAThirdOfTheViewportAfterTheLastLine(inset: CGFloat) {
+        let h = MarginHarness(enabled: false, bottomInset: inset)
         defer { h.close() }
         let offMax = h.maxScrollY
         h.textView.caretScrollMarginEnabled = true

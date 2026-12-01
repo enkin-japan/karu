@@ -104,6 +104,17 @@
     - 装本机：`bundle-macos.sh` → `codesign --verify --deep --strict` 通过 → 请 Karu 正常退出（无未保存确认）→ 替换 `/Applications/Karu.app` → 重新打开。
       版本号未动（0.14.0 / 28）；Info.plist 里有新的用途说明；本地构建是 Developer ID 签名、未公证，与以往本地安装相同。
     - 实机验证用的样本在 `build/realtest/imports/`（不入库）：根目录有 `pyproject.toml`，`scripts/` 下是 `a.py` + `helper.py`、`a.js` + `helper.js`、`a.c` + `helper.h`，`lib/upper.js` 供 `../` 导入。
+  - **推送后 CI 失败与修复（2026-12-01）**：`dcf60c1` 的 CI（托管 runner，macOS 26）2038 项里 `CaretScrollMarginTests` 的 4 项失败，其余通过。
+    - 原因：macOS 26 自动给编辑器的滚动视图加 16 pt 的底部内容边距（本机 macOS 27 上是 0）。`clip.bounds` 和 `documentVisibleRect` 都仍包含这 16 pt，
+      而系统自己的滚动（包括 `scrollToVisible`）会避开它。G3 按 `clip.bounds` 的高度算视窗，在 macOS 26 上视窗被多算 16 pt：留白量偏大一点，
+      光标比预期低最多 16 pt；测试里“最后一个完全可见的行”也选到了被遮住的那一行。
+    - 定位方法：先加临时探针对比本机几何（已删），再在测试里把底部边距固定成 16，本机复现出与 CI 完全相同的数值（滚动 11、186，最大偏移差 16）。
+    - 修复：`EditorTextView` 新增 `unobscuredClipRect`（`clip.bounds` 扣掉 `clip.contentInsets` 的上下边距），滚动范围和文末留白都按它算；
+      每次键盘滚动前顺带复核一次留白（边距变化不会触发 clip 的尺寸通知）。
+      测试：视窗相关的 9 个用例各在底部边距 0 和 16 下跑一遍；对照组使用与编辑器相同的边距；修正了“上方三分之二内不滚动”用例里多算一行的算术。
+    - 验证：`bash scripts/test.sh` 2038 项全部通过，`scripts/visual-smoke.sh` 通过。本机行为不变（边距为 0），所以没有重装；已装的构建比这次修复早一个提交。
+    - 未验证：真实的 macOS 26 机器。16 pt 这个数是从 CI 的失败数值反推并在本机模拟吻合的，没有在 macOS 26 上直接读到。
+
   - **等用户实机验证的清单**：① ⌘R 运行 `scripts/a.py`、`a.js`、`a.c`，改一个字不保存再按 ⌘R；② 在 `a.py` 里输入 `helper.` 和 `from helper import ` 看补全；
     ③ 把样本文件夹拷到「文稿」里重复 ①②，看授权弹窗（用途说明是英文）以及拒绝后的表现；④ 新开窗口键入 `x = f"`、`def f():` 回车、`{` 回车；
     ⑤ 写到视窗底部看滚动留白，并用中文、日文输入法在底部组字；⑥ 多行粘贴到底部；⑦ 鼠标拖选到视窗边缘的自动滚动。
