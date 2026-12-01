@@ -1894,15 +1894,43 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     @discardableResult
     private func performSave() -> Bool {
         guard documentController.fileURL != nil else { return runSaveAsPanel() }
+        switch saveToExistingFile() {
+        case .saved: return true
+        case .failed: return false
+        case .changedOnDisk: return resolveSaveConflict()
+        }
+    }
+
+    private enum ExistingFileSave { case saved, failed, changedOnDisk }
+
+    /// The manual save to the document's existing URL, shared by ⌘S and
+    /// save-before-run (D1). A write error is shown; a conflict is returned
+    /// for the caller to resolve.
+    private func saveToExistingFile() -> ExistingFileSave {
         do {
             try documentController.save(text: textView.string)
             updateWindowState()
             removeDraft()
-            return true
+            return .saved
         } catch DocumentController.DocumentError.changedOnDisk {
-            return resolveSaveConflict()
+            return .changedOnDisk
         } catch {
             showSaveError(error)
+            return .failed
+        }
+    }
+
+    /// Run's save-first step (D1): the manual save of a saved document. On a
+    /// "changed on disk" conflict the usual question is asked and its choice
+    /// carried out, but this run does not start whatever was chosen — the
+    /// user has just learned the file is not what they thought.
+    func saveBeforeRun() -> Bool {
+        guard documentController.fileURL != nil else { return false }
+        switch saveToExistingFile() {
+        case .saved: return true
+        case .failed: return false
+        case .changedOnDisk:
+            _ = resolveSaveConflict()
             return false
         }
     }
@@ -2078,6 +2106,25 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
 extension EditorWindowController: RunSessionHost {
     var runSourceText: String { textView.string }
     var runDocumentURL: URL? { documentController.fileURL }
+
+    /// Dirty and truly different from the last saved text (an edit undone
+    /// back to the baseline needs no save).
+    var runHasUnsavedChanges: Bool {
+        documentController.fileURL != nil && documentController.isDirty
+            && !documentController.matchesBaseline(textView.string)
+    }
+
+    /// The buffer is the saved text, the file still holds the bytes last
+    /// loaded or saved (one `stat` in the common case), and those bytes are
+    /// the buffer's UTF-8 — not the case for a file decoded from another
+    /// encoding, which therefore runs as a UTF-8 snapshot.
+    var runDocumentMatchesDisk: Bool {
+        guard documentController.fileURL != nil,
+              !runHasUnsavedChanges,
+              documentController.externalChange() == .none,
+              let disk = documentController.diskState else { return false }
+        return disk.digest == documentController.baselineSHA256
+    }
 
     var runPanelHost: (stack: NSStackView, editor: NSView)? {
         guard let contentStack, let editorScrollView else { return nil }

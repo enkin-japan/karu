@@ -1068,3 +1068,442 @@ extension RunProcessTests.RunSessionTests {
         #expect(panel.status == .exited(0))
     }
 }
+
+// MARK: - G4: save before run, run in place (fake host, no processes)
+
+/// A host whose document state each test sets directly. Events are recorded
+/// in order across the main actor and the detached preparation.
+@MainActor
+private final class FakeRunHost: RunSessionHost {
+    var runSourceText = "print(1)\n"
+    var currentLanguageIdentifierValue = "python"
+    var isLanguageAuto = false
+    var runDocumentURL: URL?
+    var runHasUnsavedChanges = false
+    var runDocumentMatchesDisk = false
+    var runPanelHeight: CGFloat?
+    var saveResult = true
+    var saves = 0
+    let events: EventLog
+    let stack = NSStackView()
+    let editor = NSView()
+
+    init(events: EventLog) {
+        self.events = events
+        stack.orientation = .vertical
+        stack.addArrangedSubview(editor)
+    }
+
+    var runPanelHost: (stack: NSStackView, editor: NSView)? { (stack, editor) }
+    func applyAutoDetectedLanguage(identifier: String) {}
+    func runSessionStateDidChange() {}
+    func runSessionDidClose() {}
+
+    func saveBeforeRun() -> Bool {
+        saves += 1
+        events.record("save")
+        if saveResult {
+            // What a successful save leaves behind.
+            runHasUnsavedChanges = false
+            runDocumentMatchesDisk = true
+        }
+        return saveResult
+    }
+}
+
+private final class EventLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _events: [String] = []
+    private var _documents: [RunDocument] = []
+    func record(_ event: String) { lock.lock(); _events.append(event); lock.unlock() }
+    func prepared(_ document: RunDocument) {
+        lock.lock(); _events.append("prepare"); _documents.append(document); lock.unlock()
+    }
+    var events: [String] { lock.lock(); defer { lock.unlock() }; return _events }
+    var documents: [RunDocument] { lock.lock(); defer { lock.unlock() }; return _documents }
+}
+
+@Suite("Run save first")
+@MainActor
+struct RunSaveFirstTests {
+    private let doc = URL(fileURLWithPath: "/tmp/KaruRunSaveFirst/a.py")
+
+    private func session(_ host: FakeRunHost) -> RunSessionController {
+        let events = host.events
+        return RunSessionController(host: host, prepare: { _, _, document, _ in
+            events.prepared(document)
+            return .failure(.toolNotFound("python3"))
+        }, preference: { _ in RunToolPreference() })
+    }
+
+    @Test func savedWithUnsavedChangesSavesOnceBeforePreparing() async throws {
+        let host = FakeRunHost(events: EventLog())
+        host.runDocumentURL = doc
+        host.runHasUnsavedChanges = true
+        let session = session(host)
+        session.run()
+        #expect(host.saves == 1)
+        #expect(session.isPanelVisible)
+        #expect(await waitUntil { !session.isActive })
+        #expect(host.events.events == ["save", "prepare"])
+        #expect(host.events.documents == [RunDocument(url: doc, matchesDisk: true)])
+        session.tearDown()
+    }
+
+    @Test func failedSaveStartsNothing() async throws {
+        let host = FakeRunHost(events: EventLog())
+        host.runDocumentURL = doc
+        host.runHasUnsavedChanges = true
+        host.saveResult = false
+        let session = session(host)
+        session.run()
+        #expect(host.saves == 1)
+        #expect(!session.isActive && !session.isPreparing && !session.isRunning)
+        #expect(!session.isPanelVisible)
+        #expect(session.runner == nil)
+        #expect(session.panelStatus == .idle)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(host.events.events == ["save"])
+
+        // An already open panel is left as it was: no flash, no output change.
+        session.showOutput()
+        session.run()
+        #expect(host.saves == 2)
+        #expect(session.isPanelVisible && !session.isActive)
+        #expect(session.runner == nil)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(host.events.events == ["save", "save"])
+        session.tearDown()
+    }
+
+    @Test func savedAndCleanRunsInPlaceWithoutSaving() async throws {
+        let host = FakeRunHost(events: EventLog())
+        host.runDocumentURL = doc
+        host.runDocumentMatchesDisk = true
+        let session = session(host)
+        session.run()
+        #expect(await waitUntil { !session.isActive })
+        #expect(host.saves == 0)
+        #expect(host.events.events == ["prepare"])
+        #expect(host.events.documents == [RunDocument(url: doc, matchesDisk: true)])
+        session.tearDown()
+    }
+
+    @Test func savedButChangedOnDiskRunsTheSnapshotWithoutSaving() async throws {
+        let host = FakeRunHost(events: EventLog())
+        host.runDocumentURL = doc
+        host.runDocumentMatchesDisk = false
+        let session = session(host)
+        session.run()
+        #expect(await waitUntil { !session.isActive })
+        #expect(host.saves == 0)
+        #expect(host.events.documents == [RunDocument(url: doc, matchesDisk: false)])
+        session.tearDown()
+    }
+
+    @Test func untitledIsNeverSaved() async throws {
+        let host = FakeRunHost(events: EventLog())
+        host.runDocumentURL = nil
+        // Even a host that reports changes: untitled runs the snapshot.
+        host.runHasUnsavedChanges = true
+        host.runDocumentMatchesDisk = true
+        let session = session(host)
+        session.run()
+        #expect(await waitUntil { !session.isActive })
+        #expect(host.saves == 0)
+        #expect(host.events.documents == [RunDocument(url: nil, matchesDisk: false)])
+        session.tearDown()
+    }
+
+    @Test func aLanguageThatCannotRunIsNotSaved() async throws {
+        let host = FakeRunHost(events: EventLog())
+        host.runDocumentURL = doc
+        host.runHasUnsavedChanges = true
+        host.currentLanguageIdentifierValue = ""
+        let session = session(host)
+        session.run()
+        #expect(host.saves == 0)
+        #expect(session.panelStatus == .failed)
+        #expect(host.events.events.isEmpty)
+        session.tearDown()
+    }
+}
+
+// MARK: - G4: the window's save-before-run hook (real temp file)
+
+@Suite("Run save hook")
+@MainActor
+struct RunSaveHookTests {
+    @MainActor
+    private final class Fixture {
+        let directory: URL
+        let file: URL
+        let controller: EditorWindowController
+        private(set) var conflictQuestions = 0
+        private let suite = "RunSaveHookTests-\(UUID().uuidString)"
+
+        init(_ contents: String = "print('a')\n") throws {
+            directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("KaruRunSaveHook-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            file = directory.appendingPathComponent("a.py")
+            try Data(contents.utf8).write(to: file)
+            let defaults = TestDefaults.make(suite)
+            controller = EditorWindowController()
+            controller.sessionStore = SessionStore(defaults: defaults)
+            controller.draftStore = DraftStore(directory: directory.appendingPathComponent("drafts", isDirectory: true))
+            controller.runModuleSettings = ModuleSettings(defaults: defaults, center: NotificationCenter())
+            controller.load(url: file)
+        }
+
+        var textView: NSTextView { editorTextView(of: controller)! }
+
+        func edit(_ text: String) {
+            textView.insertText(text, replacementRange: NSRange(location: 0, length: 0))
+        }
+
+        func answer(_ choice: EditorWindowController.SaveConflictChoice) {
+            controller.saveConflictChoiceOverride = { [unowned self] in
+                self.conflictQuestions += 1
+                return choice
+            }
+        }
+
+        func outsideWrite(_ text: String) throws { try Data(text.utf8).write(to: file, options: .atomic) }
+        func disk() throws -> String { try String(contentsOf: file, encoding: .utf8) }
+
+        func cleanup() {
+            controller.close()
+            controller.waitForDraftWrites()
+            try? FileManager.default.removeItem(at: directory)
+            UserDefaults().removePersistentDomain(forName: suite)
+        }
+    }
+
+    @Test func unsavedChangeIsSaved() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        #expect(!f.controller.runHasUnsavedChanges)
+        #expect(f.controller.runDocumentMatchesDisk)
+        f.edit("x = 1\n")
+        #expect(f.controller.runHasUnsavedChanges)
+        #expect(!f.controller.runDocumentMatchesDisk)
+
+        #expect(f.controller.saveBeforeRun())
+        #expect(try f.disk() == "x = 1\nprint('a')\n")
+        #expect(!f.controller.documentController.isDirty)
+        #expect(f.controller.window?.isDocumentEdited == false)
+        #expect(!f.controller.runHasUnsavedChanges)
+        #expect(f.controller.runDocumentMatchesDisk)
+    }
+
+    @Test func editUndoneNeedsNoSave() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        f.edit("x")
+        f.textView.undoManager?.undo()
+        #expect(!f.controller.runHasUnsavedChanges)
+        #expect(f.controller.runDocumentMatchesDisk)
+    }
+
+    @Test func cleanButChangedOnDiskDoesNotMatch() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.outsideWrite("print('theirs')\n")
+        #expect(!f.controller.runHasUnsavedChanges)
+        #expect(!f.controller.runDocumentMatchesDisk)
+        try FileManager.default.removeItem(at: f.file)
+        #expect(!f.controller.runDocumentMatchesDisk)
+    }
+
+    @Test func fileInAnotherEncodingDoesNotMatch() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let gb = f.directory.appendingPathComponent("gb.py")
+        let text = "print('中文')\n"
+        try #require(text.data(using: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))))).write(to: gb)
+        f.controller.load(url: gb)
+        #expect(f.textView.string == text)
+        #expect(!f.controller.runHasUnsavedChanges)
+        #expect(!f.controller.runDocumentMatchesDisk)
+    }
+
+    @Test func conflictNeverRunsWhateverIsChosen() throws {
+        let choices: [EditorWindowController.SaveConflictChoice] = [.cancel, .overwrite, .saveAs]
+        for choice in choices {
+            let f = try Fixture()
+            defer { f.cleanup() }
+            f.answer(choice)
+            let copy = f.directory.appendingPathComponent("copy.py")
+            f.controller.saveAsURLOverride = { _ in copy }
+            f.edit("mine = 1\n")
+            try f.outsideWrite("theirs = 1\n")
+
+            #expect(!f.controller.saveBeforeRun(), "\(choice)")
+            #expect(f.conflictQuestions == 1, "\(choice)")
+            switch choice {
+            case .cancel:
+                #expect(try f.disk() == "theirs = 1\n")
+                #expect(f.controller.documentController.isDirty)
+            case .overwrite:
+                #expect(try f.disk() == "mine = 1\nprint('a')\n")
+            case .saveAs:
+                #expect(try f.disk() == "theirs = 1\n")
+                #expect(try String(contentsOf: copy, encoding: .utf8) == "mine = 1\nprint('a')\n")
+            }
+        }
+    }
+
+    @Test func runCodeSavesBeforePreparingAndConflictStartsNothing() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let events = EventLog()
+        let file = f.file
+        f.controller.runPrepare = { _, _, document, _ in
+            // What preparation sees on disk.
+            events.record((try? String(contentsOf: file, encoding: .utf8)) ?? "?")
+            events.prepared(document)
+            return .failure(.toolNotFound("python3"))
+        }
+        f.controller.chooseLanguage(identifier: "python")
+        f.edit("y = 2\n")
+        f.controller.runCode(nil)
+        let session = try #require(f.controller.runSession)
+        #expect(await waitUntil { !session.isActive && events.documents.count == 1 })
+        #expect(events.events.first == "y = 2\nprint('a')\n")
+        #expect(events.documents == [RunDocument(url: f.file, matchesDisk: true)])
+        #expect(!f.controller.documentController.isDirty)
+
+        // A conflict: nothing is prepared and the closed panel stays closed.
+        session.hideOutput()
+        f.answer(.overwrite)
+        f.edit("z = 3\n")
+        try f.outsideWrite("theirs\n")
+        f.controller.runCode(nil)
+        #expect(f.conflictQuestions == 1)
+        #expect(!session.isActive && !session.isPanelVisible)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(events.documents.count == 1)
+    }
+}
+
+// MARK: - G4: real in-place runs (Python, Node), skipped without the toolchain
+
+extension RunProcessTests {
+    @Suite("Run in place, real toolchains")
+    @MainActor
+    struct RunInPlaceRealTests {
+        private struct Snapshot: Equatable {
+            var listing: [String]
+            var bytes: [String: Data]
+            var dates: [String: Date]
+        }
+
+        /// Every path under `root` (relative), plus each file's bytes and date.
+        private func snapshot(_ root: URL) throws -> Snapshot {
+            let fm = FileManager.default
+            var listing: [String] = []
+            var bytes: [String: Data] = [:]
+            var dates: [String: Date] = [:]
+            let base = root.resolvingSymlinksInPath().path
+            for case let url as URL in fm.enumerator(at: root, includingPropertiesForKeys: nil)! {
+                let path = url.resolvingSymlinksInPath().path
+                let rel = String(path.dropFirst(base.count))
+                listing.append(rel)
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue {
+                    bytes[rel] = try Data(contentsOf: url)
+                    dates[rel] = try fm.attributesOfItem(atPath: path)[.modificationDate] as? Date
+                }
+            }
+            return Snapshot(listing: listing.sorted(), bytes: bytes, dates: dates)
+        }
+
+        /// Prepares `document` through the real locator and builder and runs it;
+        /// `nil` when the toolchain is missing (the test then stops).
+        private func runInPlace(_ language: RunnableLanguage, document: URL, workspace: URL)
+            async throws -> (plan: RunPlan, stdout: String, result: RunResult?)? {
+            let text = try String(contentsOf: document, encoding: .utf8)
+            let preparer = RunPreparer(builder: RunPlanBuilder(workspaceRoot: workspace))
+            let prepared = await Task.detached {
+                preparer.prepare(language: language, text: text, documentURL: document,
+                                 documentMatchesDisk: true, preference: .init())
+            }.value
+            let plan: RunPlan
+            switch prepared {
+            case .success(let p): plan = p
+            case .failure(let failure):
+                print("G4 real run skipped for \(language): \(failure)")
+                return nil
+            }
+            #expect(plan.isInPlace)
+            #expect(plan.sourceURL == document)
+            let runner = CodeRunner()
+            var result: RunResult?
+            runner.onFinish = { result = $0 }
+            #expect(runner.start(plan))
+            let deadline = Date().addingTimeInterval(60)
+            while result == nil, Date() < deadline { try? await Task.sleep(nanoseconds: 10_000_000) }
+            // The runner removes the workspace after finishing.
+            _ = await waitUntil { !FileManager.default.fileExists(atPath: plan.directory.path) }
+            let stdout = runner.output.segments.filter { $0.stream == .stdout }.map(\.text).joined()
+            print("G4 real run executed for \(language): \(plan.run.argv)")
+            return (plan, stdout, result)
+        }
+
+        private func scratch() throws -> URL {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("KaruRunInPlace-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir
+        }
+
+        @Test func pythonImportsItsNeighbour() async throws {
+            let root = try scratch()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let project = root.appendingPathComponent("proj", isDirectory: true)
+            try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+            let main = project.appendingPathComponent("a.py")
+            try Data("import helper\nprint(helper.greet())\n".utf8).write(to: main)
+            try Data("def greet():\n    return 'hello from helper.py'\n".utf8)
+                .write(to: project.appendingPathComponent("helper.py"))
+            let workspace = root.appendingPathComponent("workspace", isDirectory: true)
+            let before = try snapshot(project)
+
+            guard let run = try await runInPlace(.python, document: main, workspace: workspace) else { return }
+            #expect(run.result?.completion == .finished(.exited(0)))
+            #expect(run.stdout == "hello from helper.py\n")
+            #expect(try snapshot(project) == before) // no __pycache__, nothing rewritten
+            #expect(!FileManager.default.fileExists(atPath: run.plan.directory.path))
+        }
+
+        @Test func nodeRequiresNeighbourAndParentModules() async throws {
+            let root = try scratch()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let project = root.appendingPathComponent("proj", isDirectory: true)
+            try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+            let main = project.appendingPathComponent("a.js")
+            try Data("""
+                const helper = require("./helper");
+                const upper = require("../upper");
+                console.log(helper.name + " " + upper.name);
+
+                """.utf8).write(to: main)
+            try Data("module.exports = { name: \"helper.js\" };\n".utf8)
+                .write(to: project.appendingPathComponent("helper.js"))
+            try Data("module.exports = { name: \"upper.js\" };\n".utf8)
+                .write(to: root.appendingPathComponent("upper.js"))
+            let workspace = root.appendingPathComponent("workspace", isDirectory: true)
+            try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+            let before = try snapshot(project)
+            let parentBefore = try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
+
+            guard let run = try await runInPlace(.javascript, document: main, workspace: workspace) else { return }
+            #expect(run.result?.completion == .finished(.exited(0)))
+            #expect(run.stdout == "helper.js upper.js\n")
+            #expect(try snapshot(project) == before)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == parentBefore)
+        }
+    }
+}

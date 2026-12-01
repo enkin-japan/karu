@@ -21,30 +21,82 @@ public struct RunCommand: Equatable, Sendable {
     public var argv: [String] { [executable] + arguments }
 }
 
-/// Everything needed to run one buffer snapshot. Produced by
-/// `RunPlanBuilder`, materialised by `RunWorkspace.prepare`, executed by
-/// `CodeRunner`.
+/// What `RunPlanBuilder` needs to know about the document being run.
+public struct RunDocument: Equatable, Sendable {
+    /// The saved document's URL; `nil` when untitled.
+    public var url: URL?
+    /// The file at `url` holds exactly the text being run, as UTF-8 bytes
+    /// (saved, no unsaved changes, not changed on disk since). Only then may
+    /// the file itself run in place (G4).
+    public var matchesDisk: Bool
+
+    public init(url: URL?, matchesDisk: Bool = false) {
+        self.url = url
+        self.matchesDisk = matchesDisk
+    }
+
+    public static let untitled = RunDocument(url: nil)
+}
+
+/// Everything needed to run one document. Produced by `RunPlanBuilder`,
+/// materialised by `RunWorkspace.prepare`, executed by `CodeRunner`.
+///
+/// Two shapes (G4):
+/// - **Snapshot**: the buffer is written to `directory/sourceFileName` by
+///   `RunWorkspace.prepare` and that copy runs.
+/// - **In place**: the saved document runs from its real path
+///   (`inPlaceSource`, outside `directory`). Nothing writes to it; `directory`
+///   only receives compile outputs and is all that cleanup removes.
 public struct RunPlan: Equatable, Sendable {
     public var language: RunnableLanguage
     /// Per-run temp directory (`…/Karu-Run/<UUID>/`), removed after the run.
     public var directory: URL
-    /// Source file name inside `directory` (e.g. `main.py`, `Hello.java`).
+    /// Source file name: the snapshot's name inside `directory` (e.g.
+    /// `main.py`, `Hello.java`), or the document's own name when in place.
     public var sourceFileName: String
-    /// Buffer snapshot, UTF-8, line endings normalised to LF.
+    /// Snapshot text, UTF-8, line endings normalised to LF. Empty for an
+    /// in-place plan (the file on disk is the source).
     public var sourceText: String
     /// Optional compile step (C, C++, Swift, Rust, Go); runs in `directory`.
     public var compile: RunCommand?
     public var run: RunCommand
     public var environment: [String: String]
+    /// The document's real file when running in place; `nil` for a snapshot.
+    public var inPlaceSource: URL?
 
-    public var sourceURL: URL { directory.appendingPathComponent(sourceFileName) }
+    public init(language: RunnableLanguage, directory: URL, sourceFileName: String, sourceText: String,
+                compile: RunCommand?, run: RunCommand, environment: [String: String],
+                inPlaceSource: URL? = nil) {
+        self.language = language
+        self.directory = directory
+        self.sourceFileName = sourceFileName
+        self.sourceText = sourceText
+        self.compile = compile
+        self.run = run
+        self.environment = environment
+        self.inPlaceSource = inPlaceSource
+    }
+
+    /// The file the tool is given: the snapshot inside `directory`, or the
+    /// document itself when in place (then outside `directory`).
+    public var sourceURL: URL { inPlaceSource ?? directory.appendingPathComponent(sourceFileName) }
+    /// Whether `RunWorkspace.prepare` writes the source (snapshot plans only).
+    public var writesSource: Bool { inPlaceSource == nil }
+    public var isInPlace: Bool { inPlaceSource != nil }
     public var workingDirectory: URL { run.workingDirectory }
 }
 
-/// Builds a `RunPlan` from a resolved tool. Pure apart from one existence
-/// check on the document's directory.
+/// Builds a `RunPlan` from a resolved tool. Pure apart from existence checks
+/// on the document and its directory.
 ///
-/// - The buffer snapshot is what runs — never the on-disk file; nothing is saved.
+/// - A saved document whose file holds exactly the buffer
+///   (`RunDocument.matchesDisk`) runs from its real path, so imports relative
+///   to the script resolve (G4). Compile outputs still go to the temp dir.
+///   The builder never saves; the caller saves first when needed (D1).
+/// - Everything else runs a buffer snapshot written to the temp dir: untitled
+///   documents, buffers differing from disk, text containing a carriage
+///   return (the snapshot normalises it to LF), and Go / C#
+///   (`snapshotOnlyLanguages`).
 /// - Working directory: the saved document's parent directory, else the temp dir.
 /// - Environment: the app's environment minus `KARU_*` and the app-only
 ///   variables in `appOnlyEnvironment`, PATH = tool search path (managed bin
@@ -65,9 +117,11 @@ public struct RunPlanBuilder: Sendable {
     /// user's programs.
     public static let appOnlyEnvironment: Set<String> = ["MallocSpaceEfficient"]
 
-    /// Variables always set for a run.
+    /// Variables always set for a run. `PYTHONDONTWRITEBYTECODE` keeps an
+    /// in-place run from leaving `__pycache__` in the user's folder.
     public static let fixedEnvironment: [String: String] = [
         "PYTHONUNBUFFERED": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONIOENCODING": "utf-8",
         "NO_COLOR": "1",
         "TERM": "dumb",
@@ -75,13 +129,21 @@ public struct RunPlanBuilder: Sendable {
         "DOTNET_NOLOGO": "1",
     ]
 
+    /// Languages that always run a snapshot. Go builds a single file from the
+    /// temp dir on purpose (see `makePlan`); where `dotnet run <file>` puts its
+    /// build artifacts for a file outside the temp dir is unverified.
+    public static let snapshotOnlyLanguages: Set<RunnableLanguage> = [.go, .csharp]
+
     public func makePlan(language: RunnableLanguage, text: String, documentURL: URL?,
+                         documentMatchesDisk: Bool = false,
                          tool: ResolvedTool, preference: RunToolPreference,
                          runID: UUID = UUID()) -> RunPlan {
         let dir = workspaceRoot.appendingPathComponent(runID.uuidString, isDirectory: true)
-        let source = Self.normalizeLineEndings(text)
-        let fileName = Self.sourceFileName(for: language, text: source)
-        let srcPath = dir.appendingPathComponent(fileName).path
+        let inPlace = Self.inPlaceSource(language: language, text: text, documentURL: documentURL,
+                                         matchesDisk: documentMatchesDisk, workspaceRoot: workspaceRoot)
+        let source = inPlace == nil ? Self.normalizeLineEndings(text) : ""
+        let fileName = inPlace?.lastPathComponent ?? Self.sourceFileName(for: language, text: source)
+        let srcPath = inPlace?.path ?? dir.appendingPathComponent(fileName).path
         let binary = dir.appendingPathComponent("a.out").path
         let cwd = Self.workingDirectory(documentURL: documentURL, fallback: dir)
         let exe = tool.executable
@@ -122,7 +184,26 @@ public struct RunPlanBuilder: Sendable {
         compile?.environmentOverrides = tool.compileEnvironment
         return RunPlan(language: language, directory: dir, sourceFileName: fileName, sourceText: source,
                        compile: compile, run: run,
-                       environment: Self.environment(base: baseEnvironment, tool: tool))
+                       environment: Self.environment(base: baseEnvironment, tool: tool),
+                       inPlaceSource: inPlace)
+    }
+
+    /// The document's file when it may run in place, else `nil` (snapshot).
+    static func inPlaceSource(language: RunnableLanguage, text: String, documentURL: URL?,
+                              matchesDisk: Bool, workspaceRoot: URL) -> URL? {
+        guard matchesDisk, let url = documentURL, url.isFileURL,
+              !snapshotOnlyLanguages.contains(language),
+              // Byte-level, as in `normalizeLineEndings`: "\r\n" is one Character.
+              !text.utf8.contains(UInt8(ascii: "\r")) else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+            return nil
+        }
+        // A document inside the run workspace itself would be removed with it.
+        let rootPath = workspaceRoot.standardizedFileURL.resolvingSymlinksInPath().path
+        let filePath = url.standardizedFileURL.resolvingSymlinksInPath().path
+        guard !filePath.hasPrefix(rootPath + "/") else { return nil }
+        return url
     }
 
     // MARK: Pieces (exposed for tests and T16.3b)
@@ -191,16 +272,32 @@ public enum RunWorkspace {
         FileManager.default.temporaryDirectory.appendingPathComponent("Karu-Run", isDirectory: true)
     }
 
-    /// Creates the plan's directory and writes the source (UTF-8, LF).
+    /// Creates the plan's directory and, for a snapshot plan, writes the
+    /// source (UTF-8, LF) inside it. An in-place source is never written.
     public static func prepare(_ plan: RunPlan) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: plan.directory, withIntermediateDirectories: true)
-        try Data(plan.sourceText.utf8).write(to: plan.sourceURL)
+        guard plan.writesSource else { return }
+        try Data(plan.sourceText.utf8).write(to: plan.directory.appendingPathComponent(plan.sourceFileName))
     }
 
-    /// Removes a finished run's directory (errors ignored).
+    /// Removes a finished run's directory (errors ignored). `removeItem` does
+    /// not follow symlinks inside it. Refuses a directory that would contain
+    /// an in-place document or the run's working directory, so a malformed
+    /// plan can never take the user's folder with it.
     public static func cleanup(_ plan: RunPlan) {
+        guard isRemovable(plan) else { return }
         try? FileManager.default.removeItem(at: plan.directory)
+    }
+
+    static func isRemovable(_ plan: RunPlan) -> Bool {
+        guard let source = plan.inPlaceSource else { return true }
+        let dir = plan.directory.standardizedFileURL.resolvingSymlinksInPath().path
+        for url in [source, plan.run.workingDirectory] {
+            let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+            if path == dir || path.hasPrefix(dir + "/") { return false }
+        }
+        return true
     }
 
     /// Removes leftover run directories (e.g. after a crash) whose
@@ -233,6 +330,7 @@ public struct RunPreparer: Sendable {
     }
 
     public func prepare(language: RunnableLanguage, text: String, documentURL: URL?,
+                        documentMatchesDisk: Bool = false,
                         preference: RunToolPreference) -> Result<RunPlan, RunFailure> {
         let tool: ResolvedTool
         switch locator.resolve(language, preference: preference, text: text) {
@@ -240,6 +338,7 @@ public struct RunPreparer: Sendable {
         case .failure(let failure): return .failure(failure)
         }
         let plan = builder.makePlan(language: language, text: text, documentURL: documentURL,
+                                    documentMatchesDisk: documentMatchesDisk,
                                     tool: tool, preference: preference)
         do {
             try RunWorkspace.prepare(plan)

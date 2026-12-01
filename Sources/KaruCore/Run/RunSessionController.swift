@@ -10,6 +10,16 @@ protocol RunSessionHost: AnyObject {
     var isLanguageAuto: Bool { get }
     /// The saved document's URL (working directory), `nil` when untitled.
     var runDocumentURL: URL? { get }
+    /// The saved document has edits not yet written to disk; `false` when
+    /// untitled (an untitled buffer runs as a snapshot and is never saved).
+    var runHasUnsavedChanges: Bool { get }
+    /// The saved file still holds exactly `runSourceText` as UTF-8 bytes, so
+    /// it may run in place (G4); `false` when untitled.
+    var runDocumentMatchesDisk: Bool { get }
+    /// Saves through ⌘S's pipeline before a run (D1). `false` — failed, or the
+    /// "changed on disk" question came up, whatever was chosen — means the run
+    /// does not start.
+    func saveBeforeRun() -> Bool
     /// The window's vertical content stack and the editor view the panel is
     /// inserted below.
     var runPanelHost: (stack: NSStackView, editor: NSView)? { get }
@@ -35,11 +45,12 @@ protocol RunSessionHost: AnyObject {
 final class RunSessionController {
     /// Resolves the tool, builds the plan and writes the workspace. Blocking;
     /// always called off the main thread.
-    typealias Prepare = @Sendable (_ language: RunnableLanguage, _ text: String, _ documentURL: URL?,
+    typealias Prepare = @Sendable (_ language: RunnableLanguage, _ text: String, _ document: RunDocument,
                                    _ preference: RunToolPreference) -> Result<RunPlan, RunFailure>
 
-    nonisolated static let defaultPrepare: Prepare = { language, text, url, preference in
-        RunPreparer().prepare(language: language, text: text, documentURL: url, preference: preference)
+    nonisolated static let defaultPrepare: Prepare = { language, text, document, preference in
+        RunPreparer().prepare(language: language, text: text, documentURL: document.url,
+                              documentMatchesDisk: document.matchesDisk, preference: preference)
     }
 
     static let minimumPanelHeight: CGFloat = 80
@@ -211,11 +222,21 @@ final class RunSessionController {
 
     private func startRun() {
         guard let host else { return }
-        outcome = nil
-        showOutput()
         let text = host.runSourceText
         let resolution = RunLanguageResolver.resolve(identifier: host.currentLanguageIdentifierValue,
                                                      isManual: !host.isLanguageAuto, text: text)
+        // D1: a saved document with unsaved changes is saved first, on the
+        // main actor, before anything is shown or prepared. Nothing is saved
+        // when the language cannot run anyway. A failed or conflicted save
+        // leaves the session as it was: no panel, no preparation, no process.
+        if case .run = resolution, host.runDocumentURL != nil, host.runHasUnsavedChanges {
+            guard host.saveBeforeRun() else {
+                notify()
+                return
+            }
+        }
+        outcome = nil
+        showOutput()
         let language: RunnableLanguage
         switch resolution {
         case .failure(let failure):
@@ -234,12 +255,13 @@ final class RunSessionController {
         prepareGeneration += 1
         let generation = prepareGeneration
         let url = host.runDocumentURL
+        let document = RunDocument(url: url, matchesDisk: url != nil && host.runDocumentMatchesDisk)
         let preference = preference(language)
         let prepare = self.prepare
         refreshPanel(rerender: true)
         notify()
         Task.detached(priority: .userInitiated) { [weak self] in
-            let result = prepare(language, text, url, preference)
+            let result = prepare(language, text, document, preference)
             let consumed = await self?.finishPreparing(result, language: language, generation: generation) ?? false
             // Superseded (rerun / stop) or the session is gone (window closed,
             // module off): drop the unused workspace.
