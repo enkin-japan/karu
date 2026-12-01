@@ -5,7 +5,8 @@ import Foundation
 // "不执行任何程序，只读文件"). Every lookup, listing and read of the
 // resolvers goes through an `ImportFileSystem`, so tests can inject a
 // recording reader and assert which paths were touched (the no-project-folder
-// rule: never the document's own directory). Nothing here starts a process.
+// rule: never the document's own directory unless it has an implicit root,
+// G5). Nothing here starts a process.
 
 /// What `stat` says about a path.
 public struct ImportFileInfo: Sendable, Equatable {
@@ -152,8 +153,11 @@ enum ImportPath {
 
     /// The folders macOS guards with a privacy prompt for non-sandboxed apps
     /// (T17.0: reading another file there triggers a "Documents" prompt).
-    /// Import resolution never reads them unless they lie inside an allowed
-    /// root (the project folder, an interpreter prefix the user configured).
+    /// Import resolution reads inside them only within an allowed root: the
+    /// project folder, the document's implicit root (G5: there the prompt
+    /// may appear on purpose, on the import queue, when a lookup first needs
+    /// the disk), or an interpreter prefix the user configured. Paths found
+    /// elsewhere (`.pth` lines) that point into them are skipped.
     static let protectedHomeFolders = ["Desktop", "Documents", "Downloads", "Library/Mobile Documents",
                                        "Pictures", "Movies", "Music"]
 

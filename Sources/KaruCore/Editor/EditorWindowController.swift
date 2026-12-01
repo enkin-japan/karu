@@ -1770,6 +1770,11 @@ public final class EditorWindowController: NSWindowController, NSWindowDelegate,
     /// (an `NSWindowDelegate` requirement AppKit would call a second time).
     @objc private func handleBecomeKey(_ note: Notification) {
         checkForExternalChange()
+        // G5: implicit import roots have no watcher; a file created (or
+        // access granted) in another app resolves after switching back.
+        // Main thread, no disk access; re-reads happen on the import queue
+        // on next use. (The key window also becomes key on app activation.)
+        ImportService.shared.refreshImplicitRoots()
     }
 
     /// Looks once at whether the file changed on disk (D2). A clean buffer

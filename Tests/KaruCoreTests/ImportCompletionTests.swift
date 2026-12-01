@@ -586,3 +586,117 @@ struct ImportCompletionControllerTests {
         #expect(!other.controller.isCompletionActive)
     }
 }
+
+// MARK: - G5 implicit roots
+
+@MainActor
+@Suite("G5 import statements outside a project folder", .serialized)
+struct ImplicitRootImportCompletionTests {
+    let files: [String: String] = [
+        "proj/pyproject.toml": "\n",
+        "proj/main.py": "\n",
+        "proj/helper.py": "def greet() -> str:\n    return ''\n\nVALUE = 1\n",
+        "proj/pkg/__init__.py": "\n",
+        "proj/pkg/mod.py": "x = 1\n",
+        "web/package.json": "{\"name\": \"web\"}\n",
+        "web/src/main.ts": "\n",
+        "web/src/helper.ts": "export const h = 1;\n",
+        "web/src/parts/a.ts": "export const a = 1;\n",
+        "web/node_modules/minipkg/package.json": "{\"name\": \"minipkg\", \"types\": \"index.d.ts\"}\n",
+        "web/node_modules/minipkg/index.d.ts": "export declare const mini: number;\n",
+    ]
+
+    @Test func pythonListsSiblingModulesAndExports() async throws {
+        let (base, cleanup) = project(files)
+        defer { cleanup() }
+        let h = ImportHarness(projectRoot: nil, interpreter: nil, implicitRoots: true)
+        let main = base + "/proj/main.py"
+        #expect(names(await complete(h, "import hel│", path: main)) == ["helper"])
+        #expect(names(await complete(h, "import pk│", path: main)).contains("pkg"))
+        #expect(names(await complete(h, "import pkg.│", path: main)) == ["mod"])
+        let exports = names(await complete(h, "from helper import │", path: main, manual: true))
+        #expect(exports.contains("greet") && exports.contains("VALUE"))
+        #expect(names(await complete(h, "from . import hel│", path: main)).contains("helper"))
+        #expect(names(await complete(h, "from . import │", path: base + "/proj/pkg/__init__.py", manual: true))
+            .contains("mod"))
+        // The standard library as before.
+        #expect(names(await complete(h, "import ti│", path: main)).contains("time"))
+        let stray = h.fs.touched.filter { !ImportPath.isInside($0, base + "/proj") }
+        #expect(stray.isEmpty, "\(stray)")
+        #expect(h.fs.touchedOnMainThread.isEmpty)
+    }
+
+    @Test func scriptListsSiblingFilesAndPackages() async throws {
+        let (base, cleanup) = project(files)
+        defer { cleanup() }
+        let h = ImportHarness(projectRoot: nil, interpreter: nil, implicitRoots: true)
+        let main = base + "/web/src/main.ts"
+        #expect(Set(names(await complete(h, "import { h } from './│'", language: "typescript", path: main)))
+                == ["helper", "parts/"])
+        #expect(names(await complete(h, "import { a } from './parts/│'", language: "typescript", path: main)) == ["a"])
+        #expect(names(await complete(h, "import { a } from '../│'", language: "typescript", path: main)).contains("src/"))
+        #expect(await complete(h, "import { a } from '../../│'", language: "typescript", path: main) == nil)
+        #expect(names(await complete(h, "import m from 'mini│'", language: "typescript", path: main)) == ["minipkg"])
+        let stray = h.fs.touched.filter { !ImportPath.isInside($0, base + "/web") }
+        #expect(stray.isEmpty, "\(stray)")
+    }
+
+    @Test func standardLibraryStatementsReadNothing() async throws {
+        let (base, cleanup) = project(files)
+        defer { cleanup() }
+        let h = ImportHarness(projectRoot: nil, interpreter: nil, implicitRoots: true)
+        #expect(names(await complete(h, "from os import pa│", path: base + "/proj/main.py")).contains("path"))
+        #expect(names(await complete(h, "import os.pa│", path: base + "/proj/main.py")) == ["path"])
+        #expect(names(await complete(h, "import fs from 'node:f│'", language: "javascript", path: base + "/web/src/a.js"))
+            .contains("node:fs"))
+        #expect(names(await complete(h, "import fs from 'node:fs/│'", language: "javascript",
+                                     path: base + "/web/src/a.js")) == ["promises"])
+        #expect(h.fs.touched.isEmpty, "\(h.fs.touched)")
+    }
+
+    @Test func moduleOffListsNothingNearTheDocument() async throws {
+        let (base, cleanup) = project(files)
+        defer { cleanup() }
+        let h = ImportHarness(projectRoot: nil, interpreter: nil, implicitRoots: true)
+        h.modules.setEnabled(false, for: .crossFileIndex)
+        #expect(await complete(h, "import hel│", path: base + "/proj/main.py") == nil)
+        #expect(await complete(h, "import { h } from './│'", language: "typescript", path: base + "/web/src/main.ts") == nil)
+        #expect(h.fs.touched.isEmpty)
+    }
+}
+
+@MainActor
+@Suite("G5 import statements: document directory", .serialized)
+struct DocumentDirectoryImportCompletionTests {
+    let files: [String: String] = [
+        "root/pyproject.toml": "\n",
+        "root/helper.py": "def at_root() -> int:\n    return 1\n",
+        "root/toplevel.py": "\n",
+        "root/scripts/a.py": "\n",
+        "root/scripts/helper.py": "def in_scripts() -> int:\n    return 1\n",
+        "root/scripts/siblingonly.py": "\n",
+        "root/scripts/sibpkg/__init__.py": "\n",
+        "root/scripts/sibpkg/inner.py": "\n",
+    ]
+
+    @Test func listingsIncludeTheDocumentsDirectory() async throws {
+        let (base, cleanup) = project(files)
+        defer { cleanup() }
+        let root = base + "/root"
+        let a = root + "/scripts/a.py"
+        for h in [ImportHarness(projectRoot: root, interpreter: nil),
+                  ImportHarness(projectRoot: nil, interpreter: nil, implicitRoots: true)] {
+            #expect(names(await complete(h, "import siblingo│", path: a)) == ["siblingonly"])
+            #expect(names(await complete(h, "import toplev│", path: a)) == ["toplevel"])
+            #expect(names(await complete(h, "import hel│", path: a)) == ["helper"])
+            #expect(names(await complete(h, "from sibp│", path: a)) == ["sibpkg"])
+            #expect(names(await complete(h, "import sibpkg.│", path: a)) == ["inner"])
+            let exports = names(await complete(h, "from helper import │", path: a, manual: true))
+            #expect(exports.contains("in_scripts") && !exports.contains("at_root"))
+            // From the root: the root's helper, no sibling-only modules.
+            #expect(await complete(h, "import siblingo│", path: root + "/toplevel.py") == nil)
+            #expect(names(await complete(h, "from helper import │", path: root + "/toplevel.py", manual: true))
+                .contains("at_root"))
+        }
+    }
+}

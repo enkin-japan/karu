@@ -35,8 +35,17 @@ enum ImportFixtures {
 /// Records every path the resolvers touch (and, T17.16, the ones touched
 /// on the main thread: there should be none).
 final class RecordingFileSystem: ImportFileSystem, @unchecked Sendable {
-    private let base = SystemImportFileSystem()
+    private let base: ImportFileSystem
     private let lock = NSLock()
+
+    /// Records the calls `base` answers (G5: a failing or blocking one).
+    init(base: ImportFileSystem = SystemImportFileSystem()) { self.base = base }
+
+    /// How often each path was asked for (any call).
+    var counts: [String: Int] {
+        lock.lock(); defer { lock.unlock() }
+        return paths.reduce(into: [:]) { $0[$1, default: 0] += 1 }
+    }
     private var paths: [String] = []
     private var mainPaths: [String] = []
     private var infoPaths: [String] = []
@@ -90,7 +99,7 @@ final class RecordingFileSystem: ImportFileSystem, @unchecked Sendable {
 /// plus documents to ask for member candidates.
 @MainActor
 final class ImportHarness {
-    let fs = RecordingFileSystem()
+    let fs: RecordingFileSystem
     let service: ImportService
     let pythonTables = PythonTypeTables(store: .shared)
     let scriptTables = ScriptTypeTables(store: .shared)
@@ -107,7 +116,10 @@ final class ImportHarness {
 
     init(projectRoot: String?, interpreter: String? = ImportFixtures.interpreter, workspace: WorkspaceIndex? = nil,
          byteLimit: Int = ImportService.summaryByteLimit, moduleByteLimit: Int = ImportService.moduleByteLimit,
-         revalidation: TimeInterval = 2, readByteLimit: Int = ImportService.readByteLimit) {
+         revalidation: TimeInterval = 2, readByteLimit: Int = ImportService.readByteLimit,
+         implicitRoots: Bool = false, home: String = NSHomeDirectory(), base: ImportFileSystem? = nil,
+         implicitRootLimit: Int = 8) {
+        fs = RecordingFileSystem(base: base ?? SystemImportFileSystem())
         defaults = TestDefaults.make(suite)
         modules = ModuleSettings(defaults: defaults, center: center)
         rootBox = RootBox(projectRoot)
@@ -115,8 +127,11 @@ final class ImportHarness {
         var config = ImportService.Configuration(fileSystem: fs, projectFolder: { _ in nil }, interpreter: { discovery },
                                                  revalidationInterval: revalidation, moduleSettings: modules, center: center,
                                                  workspace: workspace, byteLimit: byteLimit, moduleByteLimit: moduleByteLimit,
-                                                 readByteLimit: readByteLimit)
+                                                 readByteLimit: readByteLimit, homeDirectory: home,
+                                                 implicitRootLimit: implicitRootLimit)
         let modules = self.modules
+        // G5: implicit roots follow the cross-file index module, as in the app.
+        if implicitRoots { config.implicitRoots = { modules.isEnabled(.crossFileIndex) } }
         let box = rootBox
         config.projectFolder = { path in
             guard let root = box.path, modules.isEnabled(.crossFileIndex), ImportPath.isInside(path, root) else {
@@ -789,5 +804,601 @@ struct ImportCapTests {
         #expect(candidates.contains { $0.name == "User" && $0.source == .inferredType })
         #expect(candidates.contains { $0.name == "make_user" })
         controller.dismissCompletion()
+    }
+}
+
+// MARK: - G5 implicit roots
+
+/// An in-memory disk: `entries` are files, their ancestors directories.
+/// `fails`: every call fails (access denied). Never reads the real disk.
+final class FakeImportFileSystem: ImportFileSystem, @unchecked Sendable {
+    private let files: [String: String]
+    private let directories: Set<String>
+    let fails: Bool
+
+    init(_ files: [String: String] = [:], fails: Bool = false) {
+        self.files = files
+        self.fails = fails
+        var dirs = Set<String>()
+        for path in files.keys {
+            var dir = ImportPath.parent(path)
+            while dir != "/", !dir.isEmpty, dirs.insert(dir).inserted { dir = ImportPath.parent(dir) }
+        }
+        directories = dirs
+    }
+
+    func info(_ path: String) -> ImportFileInfo? {
+        guard !fails else { return nil }
+        if let text = files[path] { return ImportFileInfo(isDirectory: false, size: text.utf8.count, modificationTime: 1) }
+        return directories.contains(path) ? ImportFileInfo(isDirectory: true, size: 0, modificationTime: 1) : nil
+    }
+    func contents(_ path: String) -> Data? { fails ? nil : files[path].map { Data($0.utf8) } }
+    func list(_ path: String) -> [String]? {
+        guard !fails, directories.contains(path) else { return nil }
+        let lead = path + "/"
+        let children = (Array(files.keys) + Array(directories)).filter { $0.hasPrefix(lead) }
+            .map { String($0.dropFirst(lead.count)) }.filter { !$0.contains("/") }
+        return Array(Set(children))
+    }
+    func realPath(_ path: String) -> String { path }
+}
+
+/// Every call waits until `release()` (a privacy prompt the user has not
+/// answered yet), then answers from `base`.
+final class BlockingImportFileSystem: ImportFileSystem, @unchecked Sendable {
+    private let base: ImportFileSystem
+    private let condition = NSCondition()
+    private var open = false
+    private var waiting = 0
+
+    init(base: ImportFileSystem = SystemImportFileSystem()) { self.base = base }
+
+    /// Calls blocked so far.
+    var blockedCalls: Int {
+        condition.lock(); defer { condition.unlock() }
+        return waiting
+    }
+
+    func release() {
+        condition.lock(); open = true; condition.broadcast(); condition.unlock()
+    }
+
+    private func gate() {
+        condition.lock()
+        if !open { waiting += 1 }
+        while !open { condition.wait() }
+        condition.unlock()
+    }
+
+    func info(_ path: String) -> ImportFileInfo? { gate(); return base.info(path) }
+    func contents(_ path: String) -> Data? { gate(); return base.contents(path) }
+    func list(_ path: String) -> [String]? { gate(); return base.list(path) }
+    func list(_ path: String, limit: Int) -> (names: [String], truncated: Bool)? { gate(); return base.list(path, limit: limit) }
+    func realPath(_ path: String) -> String { gate(); return base.realPath(path) }
+}
+
+/// A temporary directory holding `files` (real path) — G5 documents outside
+/// every project folder. A project marker is written where a test wants the
+/// root, so the walk never depends on the temporary directory's ancestors.
+private func implicitProject(_ files: [String: String]) -> (path: String, cleanup: () -> Void) {
+    temporaryProject(files)
+}
+
+/// `path` is a marker probe of a directory on the way from `documentDirectory`
+/// up (≤ 6 levels), and that directory is not a boundary.
+private func isMarkerProbe(_ path: String, from documentDirectory: String, home: String = NSHomeDirectory()) -> Bool {
+    guard ImplicitProjectRoot.markers.contains(ImportPath.lastComponent(path)) else { return false }
+    let dir = ImportPath.parent(path)
+    guard ImportPath.isInside(documentDirectory, dir), !ImplicitProjectRoot.isBoundary(dir, home: home) else { return false }
+    let levels = documentDirectory.dropFirst(dir.count).split(separator: "/").count
+    return levels <= ImplicitProjectRoot.maxLevels
+}
+
+@MainActor
+@Suite("G5 implicit roots: selection")
+struct ImplicitRootSelectionTests {
+    let home = "/Users/someone"
+
+    func find(_ dir: String, _ files: [String]) -> (root: String?, probed: [String]) {
+        let fake = RecordingFileSystem(base: FakeImportFileSystem(Dictionary(uniqueKeysWithValues: files.map { ($0, "") })))
+        let root = ImplicitProjectRoot.find(from: dir, home: home, fs: fake)
+        return (root, fake.touched)
+    }
+
+    @Test func markerInTheDocumentsDirectory() {
+        #expect(find("/w/proj", ["/w/proj/.git/HEAD", "/w/proj/main.py"]).root == "/w/proj")
+        #expect(find("/w/proj", ["/w/proj/pyproject.toml"]).root == "/w/proj")
+    }
+
+    @Test func markerTwoLevelsUp() {
+        let (root, probed) = find("/w/repo/a/b", ["/w/repo/package.json", "/w/repo/a/b/main.ts"])
+        #expect(root == "/w/repo")
+        // Nothing above the root.
+        #expect(probed.allSatisfy { ImportPath.isInside($0, "/w/repo") }, "\(probed)")
+    }
+
+    @Test func sixLevelsAtMostThenTheDocumentsDirectory() {
+        let doc = "/w/l7/l6/l5/l4/l3/l2/l1/l0"
+        // Level 6 (`/w/l7/l6`) is still walked; level 7 (`/w/l7`) is not.
+        #expect(find(doc, ["/w/l7/l6/go.mod"]).root == "/w/l7/l6")
+        let (root, probed) = find(doc, ["/w/l7/Cargo.toml"])
+        #expect(root == doc)
+        #expect(!probed.contains { ImportPath.parent($0) == "/w/l7" || ImportPath.parent($0) == "/w" })
+        #expect(probed.allSatisfy { isMarkerProbe($0, from: doc, home: home) })
+    }
+
+    @Test func neverHomeRootOrAVolumeRoot() {
+        // Home holds a marker: never probed, never the root.
+        let (inHome, probedHome) = find(home + "/proj", [home + "/.git/HEAD", home + "/proj/main.py"])
+        #expect(inHome == home + "/proj")
+        #expect(!probedHome.contains { ImportPath.parent($0) == home })
+        // `/` holds a marker.
+        let (atTop, probedTop) = find("/proj", ["/.git/HEAD", "/proj/main.py"])
+        #expect(atTop == "/proj")
+        #expect(!probedTop.contains { ImportPath.parent($0) == "/" })
+        // A volume root holds a marker.
+        let (onVolume, probedVolume) = find("/Volumes/Disk/proj/src", ["/Volumes/Disk/.git/HEAD"])
+        #expect(onVolume == "/Volumes/Disk/proj/src")
+        #expect(!probedVolume.contains { ImportPath.parent($0) == "/Volumes/Disk" || ImportPath.parent($0) == "/Volumes" })
+        // A document directly in one of them: no implicit root, nothing probed.
+        for dir in [home, home + "/", "/", "/Volumes/Disk"] {
+            let (root, probed) = find(dir, [ImportPath.join(dir, ".git/HEAD")])
+            #expect(root == nil && probed.isEmpty, "\(dir)")
+        }
+        #expect(ImplicitProjectRoot.isBoundary("/Volumes/Disk/", home: home))
+        #expect(!ImplicitProjectRoot.isBoundary("/Volumes/Disk/a", home: home))
+    }
+
+    @Test func documentDirectlyInHomeGetsNoImplicitRoot() throws {
+        let (home, cleanup) = implicitProject(["main.py": "\n", "helper.py": "def greet() -> str:\n    return ''\n",
+                                               ".git/HEAD": "\n"])
+        defer { cleanup() }
+        let h = ImportHarness(projectRoot: nil, interpreter: nil, implicitRoots: true, home: home)
+        #expect(h.names("import helper\nhelper.|", at: home + "/main.py") == nil)
+        #expect(h.fs.touched.isEmpty, "\(h.fs.touched)")
+    }
+}
+
+@MainActor
+@Suite("G5 implicit roots: resolution", .serialized)
+struct ImplicitRootResolutionTests {
+    static let python: [String: String] = [
+        "proj/pyproject.toml": "\n",
+        "proj/main.py": "\n",
+        "proj/helper.py": "def greet() -> str:\n    return 'hi'\n\nVALUE = 1\n",
+        "proj/pkg/__init__.py": "\n",
+        "proj/pkg/mod.py": "class Y:\n    def y_method(self) -> int:\n        return 1\n",
+        "proj/pkg/inner.py": "\n",
+        "proj/pkg/sub/__init__.py": "class Z:\n    def z_method(self) -> int:\n        return 1\n",
+        "proj/.venv/pyvenv.cfg": "home = /usr/bin\nversion_info = 3.13\n",
+        "proj/.venv/lib/python3.13/site-packages/venvpkg/__init__.py": "def from_venv() -> int:\n    return 1\n",
+    ]
+
+    static let script: [String: String] = [
+        "web/package.json": "{\"name\": \"web\"}\n",
+        "web/src/main.ts": "\n",
+        "web/src/helper.ts": "export function hi(): string { return ''; }\n",
+        "web/lib/x.ts": "export class X {\n  xMethod(): number { return 1; }\n}\n",
+        "web/node_modules/minipkg/package.json": "{\"name\": \"minipkg\", \"types\": \"index.d.ts\"}\n",
+        "web/node_modules/minipkg/index.d.ts": "export declare function mini(): string;\n",
+        "outside/y.ts": "export class Y {\n  yMethod(): number { return 1; }\n}\n",
+    ]
+
+    let interp = ImportFixtures.root + "/interp"
+
+    @Test func pythonResolvesAroundTheDocument() throws {
+        let (base, cleanup) = implicitProject(Self.python)
+        defer { cleanup() }
+        let root = base + "/proj"
+        let h = ImportHarness(projectRoot: nil, implicitRoots: true)
+        let main = root + "/main.py"
+        let helper = try #require(h.names("import helper\nhelper.|", at: main))
+        #expect(helper.contains("greet") && helper.contains("VALUE"))
+        #expect(h.names("from helper import greet\ngreet().|", at: main)?.contains("upper") == true)
+        // A `.venv` under the root; the interpreter (③) still.
+        #expect(h.names("import venvpkg\nvenvpkg.|", at: main)?.contains("from_venv") == true)
+        #expect(h.names("import interponly\ninterponly.|", at: main)?.contains("FromInterpreter") == true)
+        // Relative imports inside a package under the root (the root found 1 level up).
+        let inner = root + "/pkg/inner.py"
+        #expect(h.names("from . import mod\nmod.Y().|", at: inner)?.contains("y_method") == true)
+        #expect(h.names("from .sub import Z\nZ().|", at: inner)?.contains("z_method") == true)
+        // Every read: inside the root or the interpreter, or a marker probe on the way up.
+        let touched = h.fs.touched
+        let stray = touched.filter { !ImportPath.isInside($0, root) && !ImportPath.isInside($0, interp)
+            && !isMarkerProbe($0, from: root + "/pkg") }
+        #expect(stray.isEmpty, "\(stray)")
+        #expect(h.fs.touchedOnMainThread.isEmpty, "\(h.fs.touchedOnMainThread)")
+    }
+
+    @Test func scriptResolvesAroundTheDocument() throws {
+        let (base, cleanup) = implicitProject(Self.script)
+        defer { cleanup() }
+        let root = base + "/web"
+        let h = ImportHarness(projectRoot: nil, interpreter: nil, implicitRoots: true)
+        let main = root + "/src/main.ts"
+        #expect(h.names("import { hi } from \"./helper\";\nhi().|", language: "typescript", at: main)?
+            .contains("toUpperCase") == true)
+        #expect(h.names("import { X } from \"../lib/x\";\nnew X().|", language: "typescript", at: main)?
+            .contains("xMethod") == true)
+        #expect(h.names("import { mini } from \"minipkg\";\nmini().|", language: "typescript", at: main)?
+            .contains("toUpperCase") == true)
+        // Never above the root.
+        #expect(h.names("import { Y } from \"../../outside/y\";\nnew Y().|", language: "typescript", at: main) == nil)
+        let stray = h.fs.touched.filter { !ImportPath.isInside($0, root) && !isMarkerProbe($0, from: root + "/src") }
+        #expect(stray.isEmpty, "\(stray)")
+        #expect(h.fs.touchedOnMainThread.isEmpty)
+    }
+
+    @Test func standardLibraryOnlyReadsNothingNearTheDocument() throws {
+        let (base, cleanup) = implicitProject(Self.python.merging(Self.script) { a, _ in a })
+        defer { cleanup() }
+        let h = ImportHarness(projectRoot: nil, implicitRoots: true)
+        let py = base + "/proj/main.py"
+        let ts = base + "/web/src/main.ts"
+        #expect(h.names("import os, json\nos.|", at: py)?.contains("getcwd") == true)
+        #expect(h.names("import os, json\njson.|", at: py)?.contains("dumps") == true)
+        #expect(h.names("import os.path\nos.path.|", at: py)?.contains("join") == true)
+        _ = h.names("import fs from \"node:fs\";\nfs.|", language: "javascript", at: ts)
+        _ = h.names("import path from \"path\";\npath.|", language: "typescript", at: ts)
+        _ = h.names("const fs = require(\"fs\");\nfs.|", language: "javascript", at: ts)
+        h.service.waitForImports(rounds: 2)
+        let near = h.fs.touched.filter { !ImportPath.isInside($0, interp) }
+        #expect(near.isEmpty, "\(near)")
+        #expect(h.service.implicitRootLookup(forDirectory: base + "/proj") == nil)
+    }
+
+    @Test func moduleOffReadsNothingAndReleases() throws {
+        let (base, cleanup) = implicitProject(Self.python.merging(Self.script) { a, _ in a })
+        defer { cleanup() }
+        let h = ImportHarness(projectRoot: nil, implicitRoots: true)
+        let py = base + "/proj/main.py"
+        let ts = base + "/web/src/main.ts"
+        #expect(h.names("import helper\nhelper.|", at: py)?.contains("greet") == true)
+        #expect(!h.service.isReleased && h.service.retainedBytes > 0)
+        // Off: released (implicit contexts and their summaries included) …
+        h.modules.setEnabled(false, for: .crossFileIndex)
+        #expect(h.service.isReleased && h.service.retainedBytes == 0)
+        // … and afterwards nothing near a document is read.
+        let before = h.fs.touched.count
+        #expect(h.names("import helper\nhelper.|", at: py) == nil)
+        #expect(h.names("from . import mod\nmod.|", at: base + "/proj/pkg/inner.py") == nil)
+        #expect(h.names("import venvpkg\nvenvpkg.|", at: py) == nil)
+        #expect(h.names("import { hi } from \"./helper\";\nhi().|", language: "typescript", at: ts) == nil)
+        #expect(h.names("import { mini } from \"minipkg\";\nmini().|", language: "typescript", at: ts) == nil)
+        #expect(h.names("import interponly\ninterponly.|", at: py)?.contains("FromInterpreter") == true)
+        let after = Array(h.fs.touched.dropFirst(before))
+        #expect(after.allSatisfy { ImportPath.isInside($0, interp) }, "\(after)")
+    }
+
+    @Test func defaultConfigurationHasNoImplicitRoots() throws {
+        let (base, cleanup) = implicitProject(Self.python)
+        defer { cleanup() }
+        let h = ImportHarness(projectRoot: nil)
+        #expect(h.names("import helper\nhelper.|", at: base + "/proj/main.py") == nil)
+        #expect(!h.fs.touched.contains { ImportPath.isInside($0, base) })
+    }
+
+    @Test func untitledDocumentReadsNothing() {
+        let h = ImportHarness(projectRoot: nil, interpreter: nil, implicitRoots: true)
+        #expect(h.names("import helper\nhelper.|", at: nil) == nil)
+        #expect(h.names("import { hi } from \"./helper\";\nhi().|", language: "typescript", at: nil) == nil)
+        #expect(h.fs.touched.isEmpty)
+    }
+
+    @Test func deniedAccessIsNotFoundAndNotRetriedBeforeARefresh() throws {
+        let h = ImportHarness(projectRoot: nil, interpreter: nil, revalidation: 0, implicitRoots: true,
+                              base: FakeImportFileSystem(fails: true))
+        let py = "/denied/proj/main.py"
+        let ts = "/denied/proj/main.ts"
+        func round() {
+            #expect(h.names("import helper\nhelper.|", at: py) == nil)
+            #expect(h.names("from . import x\nx.|", at: py) == nil)
+            #expect(h.names("import { hi } from \"./helper\";\nhi().|", language: "typescript", at: ts) == nil)
+            h.service.waitForImports(rounds: 2)
+        }
+        round()
+        let first = h.fs.counts
+        #expect(!first.isEmpty)
+        // Root markers probed once; asked again: nothing new.
+        #expect(first["/denied/proj/.git"] == 1 && first["/denied/.git"] == 1)
+        for _ in 0..<3 { round() }
+        #expect(h.fs.counts == first)
+        // After the refresh hook: asked again, once.
+        h.service.refreshImplicitRoots()
+        round()
+        let second = h.fs.counts
+        #expect(second["/denied/proj/.git"] == 2 && second["/denied/.git"] == 2)
+        #expect(second.keys.contains { second[$0]! > (first[$0] ?? 0) })
+        round()
+        #expect(h.fs.counts == second)
+    }
+
+    @Test func blockedQueueNeverBlocksTheMainThread() async throws {
+        let (base, cleanup) = implicitProject(Self.python)
+        defer { cleanup() }
+        let blocking = BlockingImportFileSystem()
+        defer { blocking.release() }
+        let h = ImportHarness(projectRoot: nil, interpreter: nil, implicitRoots: true, base: blocking)
+        let main = base + "/proj/main.py"
+        var updates = 0
+        let token = h.center.addObserver(forName: ImportService.didUpdateNotification, object: h.service, queue: nil) { _ in
+            updates += 1
+        }
+        defer { h.center.removeObserver(token) }
+        // The first lookup needing the root blocks the queue (a privacy prompt).
+        let doc = h.document("import helper\nhelper.|", path: main)
+        #expect(doc.request() == nil)
+        #expect(doc.inference.lastRequestPendingImports)
+        let deadline = Date().addingTimeInterval(5)
+        while blocking.blockedCalls == 0, Date() < deadline { try await Task.sleep(nanoseconds: 2_000_000) }
+        #expect(blocking.blockedCalls > 0)
+        // Meanwhile the main thread answers at once with what it knows.
+        let start = ProcessInfo.processInfo.systemUptime
+        let os = h.document("import os\nos.|", path: main).request()?.map(\.name)
+        #expect(h.document("import helper\nhelper.|", path: main).request() == nil)
+        let match = try #require(ImportSiteDetector.python(text: "import o" as NSString, caret: 8))
+        let answer = h.service.importCompletions(match, documentPath: main, pythonTables: h.pythonTables,
+                                                 scriptTables: h.scriptTables)
+        let fromOs = try #require(ImportSiteDetector.python(text: "from os import " as NSString, caret: 15))
+        let osNames = h.service.importCompletions(fromOs, documentPath: main, pythonTables: h.pythonTables,
+                                                  scriptTables: h.scriptTables)
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        #expect(elapsed < 0.5, "\(elapsed)")
+        #expect(os?.contains("getcwd") == true)
+        #expect(answer.pending && answer.batch.items.contains { $0.name == "os" })
+        #expect(osNames.batch.items.contains { $0.name == "path" })
+        // The user answers: the queued lookups finish and are announced.
+        blocking.release()
+        for _ in 0..<12 where h.names("import helper\nhelper.|", at: main)?.contains("greet") != true {
+            await h.settle()
+        }
+        #expect(updates > 0)
+        #expect(await h.namesAsync("import helper\nhelper.|", at: main)?.contains("greet") == true)
+    }
+
+    @Test func changedFilesByModificationTimeAndNewFilesAfterARefresh() async throws {
+        let (base, cleanup) = implicitProject(Self.python)
+        defer { cleanup() }
+        let root = base + "/proj"
+        let main = root + "/main.py"
+        let h = ImportHarness(projectRoot: nil, interpreter: nil, revalidation: 0, implicitRoots: true)
+        #expect(h.names("import helper\nhelper.|", at: main)?.contains("two") == false)
+        write(root + "/helper.py", "def greet() -> str:\n    return ''\n\ndef two() -> int:\n    return 2\n")
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)],
+                                              ofItemAtPath: root + "/helper.py")
+        _ = h.document("import helper\nhelper.|", path: main).request()
+        h.service.waitForImports()
+        #expect(h.service.statistics.invalidations >= 1)
+        #expect(h.names("import helper\nhelper.|", at: main)?.contains("two") == true)
+
+        // A module created later (no watcher, a long revalidation interval):
+        // still missing until the refresh hook.
+        let slow = ImportHarness(projectRoot: nil, interpreter: nil, revalidation: 3600, implicitRoots: true)
+        #expect(slow.names("import later\nlater.|", at: main) == nil)
+        try FileManager.default.createDirectory(atPath: root + "/sub", withIntermediateDirectories: true)
+        write(root + "/later.py", "def arrived() -> int:\n    return 1\n")
+        #expect(slow.names("import later\nlater.|", at: main) == nil)
+        slow.service.refreshImplicitRoots()
+        #expect(slow.names("import later\nlater.|", at: main)?.contains("arrived") == true)
+    }
+
+    @Test func projectFolderDocumentsKeepTheirRoot() throws {
+        // Inside a real project folder the implicit rule changes nothing.
+        let h = ImportHarness(projectRoot: ImportFixtures.python, implicitRoots: true)
+        let main = ImportFixtures.python + "/main.py"
+        #expect(h.names("import shadowed\nshadowed.|", at: main)?.contains("FromProject") == true)
+        #expect(h.service.implicitRootLookup(forDirectory: ImportFixtures.python) == nil)
+        h.service.refreshImplicitRoots()
+        #expect(h.names("import shadowed\nshadowed.|", at: main)?.contains("FromProject") == true)
+    }
+}
+
+// MARK: - G5 round 2: the document's directory first
+
+@MainActor
+@Suite("G5 implicit roots: document directory", .serialized)
+struct DocumentDirectoryImportTests {
+    static let files: [String: String] = [
+        "root/pyproject.toml": "\n",
+        "root/c.py": "\n",
+        "root/helper.py": "def at_root() -> int:\n    return 1\n",
+        "root/rootmod.py": "class R:\n    def r_method(self) -> int:\n        return 1\n",
+        "root/scripts/a.py": "\n",
+        "root/scripts/helper.py": "from util import Tool\nfrom rootmod import R\n\ndef in_scripts() -> int:\n    return 1\n\n"
+            + "def make() -> Tool:\n    return Tool()\n\ndef make_r() -> R:\n    return R()\n",
+        "root/scripts/util.py": "class Tool:\n    def tool_method(self) -> int:\n        return 1\n",
+        "root/scripts/json.py": "project_json_only = 1\n",
+        "root/scripts/pkg/__init__.py": "\n",
+        "root/scripts/pkg/mod.py": "class M:\n    def m_method(self) -> int:\n        return 1\n",
+        "root/tools/b.py": "\n",
+        "root/tools/helper.py": "def in_tools() -> int:\n    return 1\n",
+    ]
+
+    /// Harnesses over the same tree: as a project folder and as an implicit root.
+    func harnesses(_ root: String) -> [ImportHarness] {
+        [ImportHarness(projectRoot: root, interpreter: nil),
+         ImportHarness(projectRoot: nil, interpreter: nil, implicitRoots: true)]
+    }
+
+    func own(_ names: [String]?) -> Set<String> { Set((names ?? []).filter { !$0.hasPrefix("__") }) }
+
+    @Test func eachDirectoryGetsItsOwnAnswer() throws {
+        let (base, cleanup) = temporaryProject(Self.files)
+        defer { cleanup() }
+        let root = base + "/root"
+        for h in harnesses(root) {
+            let source = "import helper\nhelper.|"
+            #expect(own(h.names(source, at: root + "/scripts/a.py")).isSuperset(of: ["in_scripts", "make"]))
+            #expect(!own(h.names(source, at: root + "/scripts/a.py")).contains("at_root"))
+            #expect(own(h.names(source, at: root + "/tools/b.py")) == ["in_tools"])
+            #expect(own(h.names(source, at: root + "/c.py")) == ["at_root"])
+            // Again, in another order: answers do not leak between directories.
+            #expect(own(h.names(source, at: root + "/tools/b.py")) == ["in_tools"])
+            #expect(own(h.names(source, at: root + "/c.py")) == ["at_root"])
+            // A module only at the root is still found from a subdirectory.
+            #expect(h.names("import rootmod\nrootmod.R().|", at: root + "/tools/b.py")?.contains("r_method") == true)
+            // Relative imports stay anchored at the root.
+            #expect(own(h.names("from .. import helper\nhelper.|", at: root + "/scripts/a.py")) == ["at_root"])
+            let stray = h.fs.touched.filter { !ImportPath.isInside($0, root) && !isMarkerProbe($0, from: root + "/scripts") }
+            #expect(stray.isEmpty, "\(stray)")
+        }
+    }
+
+    @Test func subPackagesAndTheSiblingsOwnImports() throws {
+        let (base, cleanup) = temporaryProject(Self.files)
+        defer { cleanup() }
+        let root = base + "/root"
+        let a = root + "/scripts/a.py"
+        for h in harnesses(root) {
+            #expect(h.names("import pkg.mod\npkg.mod.M().|", at: a)?.contains("m_method") == true)
+            #expect(h.names("from pkg.mod import M\nM().|", at: a)?.contains("m_method") == true)
+            #expect(h.names("from pkg import mod\nmod.M().|", at: a)?.contains("m_method") == true)
+            // The sibling's own absolute imports: its directory (`util`) and the root (`rootmod`).
+            #expect(h.names("from helper import make\nmake().|", at: a)?.contains("tool_method") == true)
+            #expect(h.names("from helper import make_r\nmake_r().|", at: a)?.contains("r_method") == true)
+            // Not from the root's documents.
+            #expect(h.names("import pkg.mod\npkg.mod.|", at: root + "/c.py") == nil)
+        }
+    }
+
+    @Test func standardLibraryIsNeverShadowedAndReadsNothing() throws {
+        let (base, cleanup) = temporaryProject(Self.files)
+        defer { cleanup() }
+        let root = base + "/root"
+        for h in harnesses(root) {
+            let json = try #require(h.names("import json\njson.|", at: root + "/scripts/a.py"))
+            #expect(json.contains("dumps") && !json.contains("project_json_only"))
+            #expect(h.names("import os, json\nos.|", at: root + "/scripts/a.py")?.contains("getcwd") == true)
+            h.service.waitForImports()
+            #expect(h.fs.touched.isEmpty, "\(h.fs.touched)")
+        }
+    }
+
+    @Test func projectFolderSiblingFilesFollowFileEvents() async throws {
+        let (base, cleanup) = temporaryProject(Self.files)
+        defer { cleanup() }
+        let root = base + "/root"
+        let fixture = IndexFixture()
+        let index = WorkspaceIndex(root: fixture.root, store: fixture.store, modules: fixture.modules, center: fixture.center)
+        index.start()
+        #expect(index.addFolder(URL(fileURLWithPath: root)))
+        defer { index.removeFolder(root) }
+        let deadline = Date().addingTimeInterval(10)
+        while !index.isRunning(root).stream, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        #expect(index.isRunning(root).stream)
+        // A long revalidation interval: only file events can tell.
+        let h = ImportHarness(projectRoot: root, interpreter: nil, workspace: index, revalidation: 3600)
+        let doc = root + "/tools/b.py"
+        let source = "import late\nlate.|"
+        #expect(await h.namesAsync(source, at: doc) == nil)
+        write(root + "/tools/late.py", "def first() -> int:\n    return 1\n")
+        func waitFor(_ name: String) async -> Bool {
+            let start = Date()
+            while Date().timeIntervalSince(start) < 5 {
+                h.service.applyInbox()
+                if await h.namesAsync(source, at: doc)?.contains(name) == true { return true }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            return false
+        }
+        #expect(await waitFor("first"))
+        write(root + "/tools/late.py", "def first() -> int:\n    return 1\n\ndef second() -> int:\n    return 2\n")
+        #expect(await waitFor("second"))
+        // A sibling created next to a document shadows the root's module.
+        write(root + "/tools/rootmod.py", "class R:\n    def from_tools(self) -> int:\n        return 1\n")
+        let start = Date()
+        var shadowed = false
+        while !shadowed, Date().timeIntervalSince(start) < 5 {
+            h.service.applyInbox()
+            shadowed = await h.namesAsync("import rootmod\nrootmod.R().|", at: doc)?.contains("from_tools") == true
+            if !shadowed { try await Task.sleep(nanoseconds: 20_000_000) }
+        }
+        #expect(shadowed)
+    }
+}
+
+// MARK: - G5 round 2: bounded implicit contexts
+
+@MainActor
+@Suite("G5 implicit roots: eviction", .serialized)
+struct ImplicitRootEvictionTests {
+    func tree(_ count: Int) -> [String: String] {
+        var files: [String: String] = [:]
+        for i in 0..<count {
+            files["r\(i)/.git/HEAD"] = "\n"
+            files["r\(i)/main.py"] = "\n"
+            files["r\(i)/helper.py"] = "def greet_\(i)() -> int:\n    return \(i)\n"
+        }
+        return files
+    }
+
+    @Test func atMostEightRootsOldestEvicted() throws {
+        let (base, cleanup) = temporaryProject(tree(10))
+        defer { cleanup() }
+        let h = ImportHarness(projectRoot: nil, interpreter: nil, implicitRoots: true)
+        var keys: [Int: [String]] = [:]
+        for i in 0..<10 {
+            let before = Set(h.service.cacheForTesting.allKeys)
+            #expect(h.names("import helper\nhelper.|", at: base + "/r\(i)/main.py")?.contains("greet_\(i)") == true)
+            keys[i] = h.service.cacheForTesting.allKeys.filter { !before.contains($0) }
+        }
+        #expect(h.service.implicitRootsInUse.count == 8)
+        #expect(h.service.implicitContextCount == 8)
+        for i in 0..<2 {
+            #expect(!h.service.implicitRootsInUse.contains(base + "/r\(i)"))
+            #expect(!h.service.hasContext(root: base + "/r\(i)"))
+            #expect(!keys[i]!.isEmpty)
+            #expect(keys[i]!.allSatisfy { !h.service.cacheForTesting.contains($0) && h.service.state($0) == nil })
+        }
+        #expect(keys[9]!.allSatisfy { h.service.cacheForTesting.contains($0) })
+        // An evicted root used again: recreated (evicting the next oldest).
+        #expect(h.names("import helper\nhelper.|", at: base + "/r0/main.py")?.contains("greet_0") == true)
+        #expect(h.service.implicitRootsInUse.contains(base + "/r0"))
+        #expect(!h.service.implicitRootsInUse.contains(base + "/r2"))
+        #expect(h.service.implicitRootsInUse.count == 8)
+    }
+
+    @Test func inFlightResultsOfAnEvictedRootAreIgnored() async throws {
+        let (base, cleanup) = temporaryProject(tree(2))
+        defer { cleanup() }
+        let h = ImportHarness(projectRoot: nil, interpreter: nil, implicitRoots: true)
+        let doc = base + "/r0/main.py"
+        let document = h.document("import helper\nhelper.|", path: doc)
+        #expect(document.request() == nil)
+        await h.settle()                                     // the root is known
+        #expect(h.document("import helper\nhelper.|", path: doc).request() == nil)   // the load is queued
+        h.service.flush()
+        let loaded = h.service.statistics.loadedModules
+        h.service.evict(implicitRoot: base + "/r0")
+        let queue = h.service.queue
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in queue.async { done.resume() } }
+        h.service.applyInbox()
+        #expect(h.service.statistics.loadedModules == loaded)
+        #expect(h.service.cacheForTesting.allKeys.isEmpty)
+        #expect(!h.service.hasContext(root: base + "/r0"))
+        // A scope created before the eviction: no crash, nothing resurrected.
+        #expect(document.request() == nil)
+        h.service.waitForImports()
+        #expect(!h.service.hasContext(root: base + "/r0") || h.service.implicitRootsInUse.contains(base + "/r0"))
+        // A new request recreates the context and resolves.
+        #expect(await h.namesAsync("import helper\nhelper.|", at: doc)?.contains("greet_0") == true)
+    }
+
+    @Test func projectFolderContextsAreNeverEvicted() throws {
+        let (base, cleanup) = temporaryProject(tree(3))
+        defer { cleanup() }
+        let h = ImportHarness(projectRoot: ImportFixtures.python, implicitRoots: true, implicitRootLimit: 1)
+        let main = ImportFixtures.python + "/main.py"
+        #expect(h.names("import shadowed\nshadowed.|", at: main)?.contains("FromProject") == true)
+        let loaded = h.service.statistics.loadedModules
+        for i in 0..<3 {
+            #expect(h.names("import helper\nhelper.|", at: base + "/r\(i)/main.py")?.contains("greet_\(i)") == true)
+        }
+        #expect(h.service.implicitRootsInUse == [base + "/r2"])
+        #expect(h.service.hasContext(root: ImportFixtures.python))
+        let after = h.service.statistics.loadedModules
+        #expect(h.names("import shadowed\nshadowed.|", at: main)?.contains("FromProject") == true)
+        #expect(h.service.statistics.loadedModules == after)     // still cached, not reloaded
+        #expect(after > loaded)
     }
 }

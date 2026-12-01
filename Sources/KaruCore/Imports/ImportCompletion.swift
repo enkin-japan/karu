@@ -25,8 +25,10 @@ import Foundation
 // - **Bounds**: a listed directory is enumerated up to `directoryScanLimit`
 //   entries and contributes at most `directoryEntryLimit` of them (the
 //   listing is then marked `truncated`); no process is started; privacy-protected
-//   folders are only read inside the project folder (the existing rules of
-//   `PythonSearchPaths` / `ScriptModuleLocator`).
+//   folders are only read inside the project folder or the document's
+//   implicit root (G5; the existing rules of `PythonSearchPaths` /
+//   `ScriptModuleLocator`). Standard-library and Node built-in names never
+//   ask for an implicit root.
 
 /// An import-statement position (M17 T17.16).
 public enum ImportSite: Sendable, Equatable {
@@ -402,6 +404,13 @@ enum NodeBuiltinModules {
     ]
     /// Only with the `node:` scheme.
     static let schemeOnly = ["sea", "sqlite", "test", "test/reporters"]
+
+    private static let nameSet = Set(names)
+
+    /// `node:…`, or a built-in name (G5: never asks for an implicit root).
+    static func isBuiltin(_ specifier: String) -> Bool {
+        specifier.hasPrefix("node:") || nameSet.contains(specifier)
+    }
 }
 
 // MARK: - Candidates (main thread)
@@ -491,6 +500,11 @@ extension ImportService {
                 guard context.projectRoot != nil else { return out }
                 out += (listing(.pythonProjectTop, context: context, scope: scope)?.entries ?? []).map(\.name)
             } else {
+                // G5 round 2: the document's directory first, then every root.
+                if let directory = scope.documentDirectory {
+                    out += (listing(.pythonDocumentDirectory(directory), context: context, scope: scope)?.entries ?? [])
+                        .map(\.name)
+                }
                 out += (listing(.pythonTop, context: context, scope: scope)?.entries ?? []).map(\.name)
             }
             return out
@@ -504,7 +518,9 @@ extension ImportService {
             }
             return out
         }
-        guard let context = scope.context else {
+        // Level 0: the package may be next to the document (G5 round 2).
+        let found = level == 0 ? scope.absoluteContext(head: head, dotted: nil) : scope.context
+        guard let context = found else {
             scope.notePending()
             return out
         }
@@ -516,9 +532,13 @@ extension ImportService {
     /// Node built-ins (`node:` forms when the typed text asks for them).
     private func scriptSpecifiers(head: String, prefix: String, scope: ImportScope, add: (String) -> Void,
                                   addListing: (ImportListing?, Bool) -> Void) {
-        let context = scope.scriptContext
-        let importer = context.projectRoot != nil ? scope.documentPath : nil
-        let importerDirectory = importer.map(ImportPath.parent)
+        // The context (and an implicit root, G5) is asked for only once a
+        // listing needs it: built-in names come from the static table.
+        func located() -> (context: Context, root: String, importer: String)? {
+            guard let context = scope.scriptContext, let root = context.projectRoot,
+                  let importer = scope.documentPath else { return nil }
+            return (context, root, importer)
+        }
         if head.isEmpty {
             for name in NodeBuiltinModules.names where !name.contains("/") { add(name) }
             let wantsScheme = prefix.hasPrefix("node:") || (!prefix.isEmpty && "node:".hasPrefix(prefix))
@@ -527,9 +547,11 @@ extension ImportService {
                     add("node:" + name)
                 }
             }
-            if let directory = importerDirectory {
-                addListing(listing(.scriptPackages(directory: directory, scope: nil), context: context, scope: scope),
-                           false)
+            // `node:…` names no package: no implicit root for it.
+            if scope.isImplicit, !scope.isRootKnown, prefix.hasPrefix("node:") { return }
+            if let (context, _, importer) = located() {
+                addListing(listing(.scriptPackages(directory: ImportPath.parent(importer), scope: nil), context: context,
+                                   scope: scope), false)
             }
             return
         }
@@ -540,7 +562,9 @@ extension ImportService {
             let rest = name.dropFirst(builtinHead.count)
             if !rest.isEmpty, !rest.contains("/") { add(String(rest)) }
         }
-        guard let root = context.projectRoot, let importer, let directory = importerDirectory else { return }
+        guard !head.hasPrefix("/"), !head.hasPrefix("node:") else { return }
+        guard let (context, root, importer) = located() else { return }
+        let directory = ImportPath.parent(importer)
         if head.hasPrefix("./") || head.hasPrefix("../") {
             let target = ImportPath.resolvingDots(ImportPath.join(directory, head))
             guard ImportPath.isInside(target, root) else { return }
@@ -552,7 +576,6 @@ extension ImportService {
             }, true)
             return
         }
-        guard !head.hasPrefix("/"), !head.hasPrefix("node:") else { return }
         let path = String(head.dropLast())                     // without the trailing `/`
         if path.hasPrefix("@"), !path.contains("/") {
             addListing(listing(.scriptPackages(directory: directory, scope: path), context: context, scope: scope), false)
@@ -641,6 +664,8 @@ extension ImportWorker {
             for root in paths.roots { pythonDirectory(root.path, stubPackages: root.isSitePackages) }
         case .pythonProjectTop:
             if let root = context.projectRoot { pythonDirectory(root, stubPackages: false) }
+        case .pythonDocumentDirectory(let dir):
+            if let root = context.projectRoot, ImportPath.isInside(dir, root) { pythonDirectory(dir, stubPackages: false) }
         case .pythonPackage(let dotted):
             let paths = self.paths(context)
             validators.merge(paths.validators) { a, _ in a }

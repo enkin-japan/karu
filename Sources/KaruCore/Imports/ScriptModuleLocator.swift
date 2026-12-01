@@ -23,11 +23,14 @@ enum ScriptModuleLocator {
     static let conditions = ["types", "import", "require", "default"]
 
     /// The file `specifier` names when imported from `importer`, inside `projectRoot`.
+    /// Paths keep the root's spelling (`resolvingDots`, G5): `standardizingPath`
+    /// turned an existing `/private/var/…` file into `/var/…`, which then
+    /// fell outside a root spelled `/private/…` (and keyed the module twice).
     static func resolve(_ specifier: String, from importer: String, projectRoot: String,
                         fs: ImportFileSystem) -> String? {
         guard !specifier.isEmpty else { return nil }
         if specifier.hasPrefix("./") || specifier.hasPrefix("../") || specifier == "." || specifier == ".." {
-            let target = ImportPath.normalized(ImportPath.join(ImportPath.parent(importer), specifier))
+            let target = ImportPath.resolvingDots(ImportPath.join(ImportPath.parent(importer), specifier))
             guard ImportPath.isInside(target, projectRoot) else { return nil }
             return file(target, fs: fs, typeScriptOnly: false) ?? directory(target, fs: fs, typeScriptOnly: false)
         }
@@ -98,7 +101,7 @@ enum ScriptModuleLocator {
         if let manifest = packageJSON(dir, fs: fs) {
             for key in ["types", "typings", "main"] {
                 guard let entry = manifest[key] as? String, !entry.isEmpty else { continue }
-                let target = ImportPath.normalized(ImportPath.join(dir, entry))
+                let target = ImportPath.resolvingDots(ImportPath.join(dir, entry))
                 if let found = declarationFirst(target, fs: fs, typeScriptOnly: typeScriptOnly) { return found }
             }
         }
@@ -132,7 +135,7 @@ enum ScriptModuleLocator {
         if let exports = manifest?["exports"] {
             // `exports` is authoritative when present.
             guard let target = exportTarget(exports, subpath: subpath.isEmpty ? "." : "./" + subpath) else { return nil }
-            let path = ImportPath.normalized(ImportPath.join(dir, target))
+            let path = ImportPath.resolvingDots(ImportPath.join(dir, target))
             guard ImportPath.isInside(path, dir) else { return nil }
             return declarationFirst(path, fs: fs, typeScriptOnly: typeScriptOnly)
         }
@@ -142,17 +145,17 @@ enum ScriptModuleLocator {
                     guard let entry = manifest[key] as? String, !entry.isEmpty else { continue }
                     if key == "main", typeScriptOnly {
                         // A JavaScript main only counts through its declaration.
-                        let target = ImportPath.normalized(ImportPath.join(dir, entry))
+                        let target = ImportPath.resolvingDots(ImportPath.join(dir, entry))
                         if let found = declarationFirst(target, fs: fs, typeScriptOnly: true) { return found }
                         continue
                     }
-                    let target = ImportPath.normalized(ImportPath.join(dir, entry))
+                    let target = ImportPath.resolvingDots(ImportPath.join(dir, entry))
                     if let found = declarationFirst(target, fs: fs, typeScriptOnly: typeScriptOnly) { return found }
                 }
             }
             return file(ImportPath.join(dir, "index"), fs: fs, typeScriptOnly: typeScriptOnly)
         }
-        let target = ImportPath.normalized(ImportPath.join(dir, subpath))
+        let target = ImportPath.resolvingDots(ImportPath.join(dir, subpath))
         return file(target, fs: fs, typeScriptOnly: typeScriptOnly) ?? directory(target, fs: fs, typeScriptOnly: typeScriptOnly)
     }
 
