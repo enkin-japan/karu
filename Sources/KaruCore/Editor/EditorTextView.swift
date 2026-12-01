@@ -328,6 +328,152 @@ public final class EditorTextView: NSTextView {
     /// Pure state flag — no redraw needed, it only gates the input overrides.
     public var autoClosePairsEnabled: Bool = AutoClosePairs.defaultEnabled
 
+    // MARK: Caret scroll margin (G3)
+
+    /// Whether keyboard / programmatic scrolling keeps a third of the viewport
+    /// below the caret and two lines above it, with a third of the viewport of
+    /// blank space after the last line. Defaults from UserDefaults key
+    /// `editor.caretScrollMargin` (on when unset). Off is AppKit's plain
+    /// behaviour: no extra scrolling, no extra space.
+    public var caretScrollMarginEnabled: Bool = CaretScrollMargin.defaultEnabled {
+        didSet {
+            guard oldValue != caretScrollMarginEnabled else { return }
+            updateBottomOverscroll()
+        }
+    }
+
+    /// True between mouse-down and mouse-up in this view: clicks, drag
+    /// selection and autoscroll keep AppKit's minimal scrolling.
+    private var isTrackingMouse = false
+
+    /// Blank space currently added after the last line, in points (even, so
+    /// it splits into two whole halves). The text container inset is
+    /// symmetric — its height pads both top and bottom of the frame — so the
+    /// space is added as `appliedOverscroll / 2` to the inset height and the
+    /// same half is taken back off `textContainerOrigin`: the text stays where
+    /// it was and only the bottom padding grows. The gutter, indent dots and
+    /// every other decoration position themselves from `textContainerOrigin`.
+    private(set) var appliedOverscroll: CGFloat = 0
+
+    public override var textContainerOrigin: NSPoint {
+        let origin = super.textContainerOrigin
+        guard appliedOverscroll > 0 else { return origin }
+        return NSPoint(x: origin.x, y: origin.y - appliedOverscroll / 2)
+    }
+
+    /// Scrolls `range` visible the AppKit way, then — for keyboard edits,
+    /// arrow keys and programmatic jumps — extends the target downward by a
+    /// third of the viewport and upward by two lines (one each in a viewport
+    /// under six lines) and scrolls that visible too. Only the target range's
+    /// own line fragments are queried; AppKit's call has already laid them out.
+    /// Falls back to the plain behaviour while the mouse is down, when the
+    /// range plus margins is taller than the viewport, and while an input
+    /// method is composing. AppKit calls this from inside `setMarkedText`; on
+    /// a text view still on TextKit 2, reading `layoutManager` there converts
+    /// it to TextKit 1 mid-composition and drops the marked text, so the
+    /// commit is inserted a second time. The app's editor is on TextKit 1
+    /// from window setup, but composition is left alone regardless; the
+    /// commit's own scroll applies the margin once the marked text is gone.
+    public override func scrollRangeToVisible(_ range: NSRange) {
+        super.scrollRangeToVisible(range)
+        guard caretScrollMarginEnabled, !isTrackingMouse, !hasMarkedText(),
+              let clip = enclosingScrollView?.contentView,
+              let target = lineRect(for: range) else { return }
+        let visible = visibleRect
+        let viewport = NSRect(x: visible.minX, y: clip.bounds.minY,
+                              width: visible.width, height: clip.bounds.height)
+        guard let rect = CaretScrollMargin.scrollRect(target: target, visible: viewport,
+                                                      lineHeight: marginLineHeight) else { return }
+        scrollToVisible(rect)
+    }
+
+    /// One line's height for the margins: the font's line height at the
+    /// editor's line spacing.
+    private var marginLineHeight: CGFloat {
+        guard let layoutManager, let font else { return 0 }
+        return (layoutManager.defaultLineHeight(for: font) * Self.lineHeightMultiple).rounded(.up)
+    }
+
+    /// View-space rect spanning the line fragments of `range`'s first and last
+    /// characters (the extra fragment for a caret after a final newline).
+    /// Character-indexed queries only: no whole-document glyph count.
+    private func lineRect(for range: NSRange) -> NSRect? {
+        guard let layoutManager else { return nil }
+        let length = (string as NSString).length
+        let start = min(max(0, range.location), length)
+        let end = min(max(start, NSMaxRange(range) - 1), length)
+        guard var rect = fragmentRect(atCharacter: start, length: length, layoutManager: layoutManager) else {
+            return nil
+        }
+        if end != start, let last = fragmentRect(atCharacter: end, length: length, layoutManager: layoutManager) {
+            rect = rect.union(last)
+        }
+        let origin = textContainerOrigin
+        return rect.offsetBy(dx: origin.x, dy: origin.y)
+    }
+
+    private func fragmentRect(atCharacter index: Int, length: Int, layoutManager: NSLayoutManager) -> NSRect? {
+        if index < length {
+            let glyph = layoutManager.glyphIndexForCharacter(at: index)
+            return layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        }
+        // Caret at the very end: the empty last line after a trailing newline
+        // (or of an empty document) is the extra fragment; otherwise the end
+        // sits on the last character's line.
+        let extra = layoutManager.extraLineFragmentRect
+        if !extra.isEmpty { return extra }
+        guard length > 0 else { return nil }
+        let glyph = layoutManager.glyphIndexForCharacter(at: length - 1)
+        return layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+    }
+
+    /// Re-sizes the blank space after the last line to a third of the
+    /// viewport (zero when the setting is off). Called when the clip view's
+    /// size changes (window resize, run panel, find bar) and on toggling.
+    func updateBottomOverscroll() {
+        let viewportHeight = enclosingScrollView?.contentView.bounds.height ?? 0
+        let wanted = caretScrollMarginEnabled ? CaretScrollMargin.bottomOverscroll(visibleHeight: viewportHeight) : 0
+        let diff = wanted - appliedOverscroll
+        guard diff != 0 else { return }
+        let inset = textContainerInset
+        let baseHeight = inset.height - appliedOverscroll / 2
+        appliedOverscroll = wanted
+        // Setting the inset invalidates the cached container origin; the
+        // override above then takes the added half back off.
+        textContainerInset = NSSize(width: inset.width, height: baseHeight + wanted / 2)
+        // The inset does not resize the frame by itself. Grow / shrink it by
+        // the difference, as the next layout pass would; when the frame was
+        // only as tall as the viewport (a short document) let AppKit size it
+        // from the text instead, so a document that fits stays unscrollable
+        // unless the added space really pushes it past the viewport.
+        let oldHeight = frame.height
+        setFrameSize(NSSize(width: frame.width, height: max(0, oldHeight + diff)))
+        if oldHeight <= viewportHeight + 0.5 || frame.height <= viewportHeight + 0.5 {
+            sizeToFit()
+        }
+        needsDisplay = true
+    }
+
+    public override func viewWillMove(toSuperview newSuperview: NSView?) {
+        if let clip = superview as? NSClipView {
+            NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: clip)
+        }
+        super.viewWillMove(toSuperview: newSuperview)
+    }
+
+    public override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        guard let clip = superview as? NSClipView else { return }
+        clip.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(clipFrameDidChange(_:)),
+                                               name: NSView.frameDidChangeNotification, object: clip)
+        updateBottomOverscroll()
+    }
+
+    @objc private func clipFrameDidChange(_ note: Notification) {
+        updateBottomOverscroll()
+    }
+
     // MARK: Indent rainbow drawing
 
     /// A frame-size change means the layout geometry moved underneath pixels
@@ -928,8 +1074,17 @@ public final class EditorTextView: NSTextView {
             NSWorkspace.shared.open(url)
             return
         }
-        super.mouseDown(with: event)
+        // AppKit tracks the click / drag inside `super.mouseDown` until
+        // mouse-up; scrolling during it keeps the plain behaviour (G3).
+        let wasTracking = isTrackingMouse
+        isTrackingMouse = true
+        defer { isTrackingMouse = wasTracking }
+        if let hook = superMouseDownForTesting { hook(event) } else { super.mouseDown(with: event) }
     }
+
+    /// Tests only: replaces `super.mouseDown` (AppKit's tracking loop, which
+    /// waits for a real mouse-up) so a test can play its part.
+    var superMouseDownForTesting: ((NSEvent) -> Void)?
 
     // MARK: Plain-text paste & drop
 
@@ -960,6 +1115,9 @@ public final class EditorTextView: NSTextView {
         didChangeText()
         isPasting = false
         setSelectedRange(NSRange(location: target.location + (plain as NSString).length, length: 0))
+        // Replacing storage directly skips AppKit's own post-paste scroll: a
+        // multi-line paste at the bottom edge left the caret out of view.
+        scrollRangeToVisible(selectedRange())
     }
 
     /// Restrict paste *and* drag-and-drop reads to plain strings so rich text

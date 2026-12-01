@@ -258,6 +258,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         forEachEditorTextView {
             $0.indentRainbowEnabled = IndentRainbow.defaultEnabled
             $0.autoClosePairsEnabled = AutoClosePairs.defaultEnabled
+            $0.caretScrollMarginEnabled = CaretScrollMargin.defaultEnabled
             $0.needsDisplay = true
         }
     }

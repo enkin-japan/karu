@@ -1,9 +1,9 @@
 import AppKit
 
 /// Settings › Editing: editor font size, per-language indent width, Tab inserts
-/// spaces, indent rainbow and auto-closing pairs. Settings that affect open
-/// windows are pushed to every live `EditorTextView` so the effect is visible
-/// without reopening.
+/// spaces, indent rainbow, auto-closing pairs and the caret scroll margin.
+/// Settings that affect open windows are pushed to every live `EditorTextView`
+/// so the effect is visible without reopening.
 @MainActor
 final class EditingSettingsPage: NSObject, SettingsPage {
     let view: NSView
@@ -17,6 +17,7 @@ final class EditingSettingsPage: NSObject, SettingsPage {
     private var usesSpacesButton: NSButton!
     private var rainbowButton: NSButton!
     private var autoCloseButton: NSButton!
+    private var caretMarginButton: NSButton!
 
     /// Languages offered in the indent-width popup (identifiers match those the
     /// highlighter resolves and `IndentSettings` keys on).
@@ -78,6 +79,9 @@ final class EditingSettingsPage: NSObject, SettingsPage {
         form.addSeparator()
         autoCloseButton = SettingsForm.checkbox("settings.autoClosePairs", target: self, action: #selector(autoCloseToggled(_:)))
         form.addRow(label: nil, control: autoCloseButton)
+        caretMarginButton = SettingsForm.checkbox("settings.caretScrollMargin", target: self,
+                                                  action: #selector(caretMarginToggled(_:)))
+        form.addRow(label: nil, control: caretMarginButton)
 
         reloadStrings()
         loadState()
@@ -101,12 +105,14 @@ final class EditingSettingsPage: NSObject, SettingsPage {
         usesSpacesButton.title = L10n.t(.prefInsertSpaces)
         rainbowButton.title = L10n.t(.prefIndentRainbow)
         autoCloseButton.title = L10n.t(.prefAutoClosePairs)
+        caretMarginButton.title = L10n.t(.prefCaretScrollMargin)
     }
 
     private func loadState() {
         usesSpacesButton.state = IndentSettings().usesSpaces ? .on : .off
         rainbowButton.state = IndentRainbow.defaultEnabled ? .on : .off
         autoCloseButton.state = AutoClosePairs.defaultEnabled ? .on : .off
+        caretMarginButton.state = CaretScrollMargin.defaultEnabled ? .on : .off
         reloadIndentWidth()
         fontSizeDidChangeExternally()
     }
@@ -190,6 +196,13 @@ final class EditingSettingsPage: NSObject, SettingsPage {
         UserDefaults.standard.set(enabled, forKey: AutoClosePairs.enabledKey)
         // Push to open editors so the toggle takes effect without reopening.
         forEachEditorTextView { $0.autoClosePairsEnabled = enabled }
+    }
+
+    @objc private func caretMarginToggled(_ sender: NSButton) {
+        let enabled = sender.state == .on
+        UserDefaults.standard.set(enabled, forKey: CaretScrollMargin.enabledKey)
+        // Push to open editors: the space after the last line follows at once.
+        forEachEditorTextView { $0.caretScrollMarginEnabled = enabled }
     }
 
     /// Re-reads the shared font size after a zoom command changed it outside this window.

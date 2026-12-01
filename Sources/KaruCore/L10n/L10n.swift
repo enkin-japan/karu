@@ -143,7 +143,7 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case downloadingTitle, downloadTimeoutTitle, downloadTimeoutMessage
     // Preferences.
     case prefTitle, prefModules, prefEditor
-    case prefIndentWidthLabel, prefInsertSpaces, prefIndentRainbow, prefAutoClosePairs, prefFontSizeLabel
+    case prefIndentWidthLabel, prefInsertSpaces, prefIndentRainbow, prefAutoClosePairs, prefCaretScrollMargin, prefFontSizeLabel
     case prefAutoSaveOnFocusLoss
     case prefLanguageLabel, prefLanguageSystem
     // Settings window toolbar tabs and the Code page's module row label.

@@ -104,6 +104,7 @@ struct SettingsWindowTests {
         "settings.fontSize", "settings.fontSizeStepper", "settings.indentLanguage",
         "settings.indentWidth", "settings.indentWidthStepper",
         "settings.usesSpaces", "settings.indentRainbow", "settings.autoClosePairs",
+        "settings.caretScrollMargin",
         "settings.languageList", "settings.projectFolders",
         "settings.scratchpadHotkey", "settings.scratchpadHotkeyReset",
         "settings.scratchpadFontSize", "settings.scratchpadFontSizeStepper",

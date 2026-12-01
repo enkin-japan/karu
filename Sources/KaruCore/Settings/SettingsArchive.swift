@@ -56,6 +56,7 @@ enum SettingsArchive {
     }
     static var boolKeys: Set<String> {
         Set([IndentSettings.usesSpacesKey, IndentRainbow.enabledKey, AutoClosePairs.enabledKey,
+             CaretScrollMargin.enabledKey,
              AutoSavePolicy.enabledKey, ScratchpadStore.pinnedKey, HotKeyCenter.enabledKey]
             + FeatureModule.allCases.map(\.defaultsKey))
     }
