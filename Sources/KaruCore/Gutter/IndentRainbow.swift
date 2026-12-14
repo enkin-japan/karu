@@ -227,7 +227,7 @@ public enum IndentRainbow {
         (0xFFD60A, 0x9A6700),   // yellow
         (0xBF5AF2, 0x8250DF),   // purple
         (0x30D158, 0x1A7F37),   // green
-        (0xFF6961, 0xCF222E),   // red (interim: the user is choosing among candidates)
+        (0xFF6961, 0xCF222E),   // red (user's choice among orange, red, grey and cyan)
         (0x0A84FF, 0x0969DA),   // blue
     ]
 
