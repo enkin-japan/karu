@@ -490,7 +490,9 @@ struct EmbeddedRoleTests {
     }
 
     /// Declaration roles of the region's child walker colour the names in
-    /// child segments; references and host text keep their colours.
+    /// child segments; host text keeps its colour, and a child reference
+    /// takes the child policy's colour without a table (H1: Python's
+    /// `otherIdentifiers`, the variable colour).
     @Test func childDeclarationsGetTheirRoles() {
         let (engine, textView, _) = painter(
             "<p>limit area</p>\n<script>\nconst limit = 3;\nfunction area(width) { return width * limit; }\n</script>\n",
@@ -506,7 +508,7 @@ struct EmbeddedRoleTests {
         _ = engine2
         #expect(colour(md, of: "total") === theme.color(for: .symbolFunction))
         #expect(colour(md, of: "prices") === theme.color(for: .parameter))
-        #expect(colour(md, of: "prices", occurrence: 2) == nil)                // a reference
+        #expect(colour(md, of: "prices", occurrence: 2) === theme.color(for: .symbolVariable))   // a reference
     }
 }
 

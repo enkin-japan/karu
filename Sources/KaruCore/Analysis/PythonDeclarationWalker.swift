@@ -368,23 +368,36 @@ struct PythonDeclarationWalker: Sendable {
         statements(colon + 1, hi, text, &b)
     }
 
+    /// `import a.b as c, d`: binds `c` and `d`. The module names — each
+    /// path's first name (`a`, `d`) and each alias (`c`) — are also noted as
+    /// table types (H1: the highlighter colours a module name at its import
+    /// and where used — `np.zeros`, `os.path` — in VS Code's namespace
+    /// colour, the type colour).
     private mutating func importStatement(_ i: Int, _ hi: Int, _ text: NSString, _ b: inout DeclarationBuilder) {
         for (a, z) in items(i + 1, hi) {
             let asIndex = find(a, z) { $0.kind == .ident && $0.keyword == .as }
+            if isName(a) { b.noteReference(text, line[a], kind: .type) }
             if asIndex + 1 < z, isName(asIndex + 1) {
                 b.declare(text, line[asIndex + 1], kind: .import, listed: true)
+                b.noteReference(text, line[asIndex + 1], kind: .type)
             } else if isName(a) {
                 b.declare(text, line[a], kind: .import, listed: false)
             }
         }
     }
 
+    /// `from m import a as b, (c, d)`: binds `b`, `c`, `d`. The first name
+    /// of the module path (`m`, also after relative dots) is noted as a
+    /// table type (H1, the namespace colour; see `importStatement`).
     private mutating func fromStatement(_ i: Int, _ hi: Int, _ text: NSString, _ b: inout DeclarationBuilder) {
         let importIndex = find(i + 1, hi) { $0.kind == .ident && $0.keyword == .import }
         guard importIndex < hi else {
             scan(i + 1, hi, text, &b)
             return
         }
+        var module = i + 1
+        while module < importIndex, line[module].kind == .dot || line[module].kind == .ellipsis { module += 1 }
+        if module < importIndex, isName(module) { b.noteReference(text, line[module], kind: .type) }
         var lo = importIndex + 1
         var end = hi
         if lo < hi, line[lo].kind == .lparen {

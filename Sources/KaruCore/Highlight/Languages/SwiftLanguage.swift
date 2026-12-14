@@ -16,9 +16,9 @@ import Foundation
 /// keywords (`import`, `guard`, `in`, …) apart from the others; the imported
 /// module a type; `name(` a call and an argument label (`f(of: 1)`) a
 /// function; `.member` a variable; `$0` a keyword; enum case names
-/// constants. References to variables stay uncoloured (as VS Code; file-level
-/// variables stay in the navigator, `identifierPolicy` only drops their
-/// colour). Escapes: `\u{…}`.
+/// variables (H1: SourceKit's semantic tokens colour enum members as
+/// properties). Every other identifier follows `identifierPolicy`.
+/// Escapes: `\u{…}`.
 public enum SwiftLanguage {
     /// See `JSONLanguage.buildCount`.
     nonisolated(unsafe) public static var buildCount = 0
@@ -42,28 +42,32 @@ public enum SwiftLanguage {
         "nil", "true", "false", "willSet", "didSet", "get", "set",
     ]
 
-    /// Swift's identifiers (T17.7): functions and types from the table,
-    /// variables only at nothing — VS Code colours neither `let` / `var`
-    /// declarations nor references; parameters at their declarations. A
-    /// bare function name yields to a parameter, local (closure parameters
-    /// included) or property of the same name (VH5,
-    /// `functionNamesYieldToLocalBindings`); `#selector(name)` and
-    /// trailing-closure calls of an unshadowed function keep the colour.
-    static let identifierPolicy = IdentifierPolicy(tableVariables: false,
+    /// Swift's identifiers (H1: VS Code with semantic highlighting):
+    /// functions and types from the table, every other name — `let` / `var`
+    /// declarations, properties and their references — a variable;
+    /// parameters at their declarations. A table type keeps its colour in
+    /// call form (`Animal(name:)`, an initializer call). A bare function
+    /// name yields to a parameter, local (closure parameters included) or
+    /// property of the same name (VH5, `functionNamesYieldToLocalBindings`);
+    /// `#selector(name)` and trailing-closure calls of an unshadowed
+    /// function keep the colour.
+    static let identifierPolicy = IdentifierPolicy(tableVariables: false, otherIdentifiers: .symbolVariable,
                                                    roles: IdentifierPolicy.declarationRoles,
-                                                   functionNamesYieldToLocalBindings: true)
+                                                   functionNamesYieldToLocalBindings: true,
+                                                   typesBeforeCalls: true)
 
     /// An argument label in a call or parameter list (`f(of: 1)`,
     /// `func f(_ a: Int, at b: Int)`): VS Code colours it as a function.
     static let labelRule = LanguageRule(
         pattern: #"(?<=[(,][ \t]{0,8})[A-Za-z_]\w*(?=(?:[ \t]+[A-Za-z_]\w*)?[ \t]*:(?!:))"#, kind: .symbolFunction)
 
-    /// Enum case names: after `case`, and after commas on such a line
-    /// (`variable.other.enummember`). The cheap context checks come first,
+    /// Enum case names: after `case`, and after commas on such a line, in
+    /// the variable colour (H1; the colour of `.name` where used). The
+    /// cheap context checks come first,
     /// so the long lookbehind only runs after `case ` or a comma.
     static let enumCaseRule = LanguageRule(
         pattern: #"(?<=[ \t,])(?=[A-Za-z_]\w*[ \t]*(?:,|=|\(|$|//|/\*))(?<=\bcase[ \t]{1,8}|,[ \t]{0,4})(?<=^[ \t]{0,32}(?:indirect[ \t]{1,8})?case[ \t]{1,8}(?:[A-Za-z_]\w{0,40}(?:\([^()\r\n]{0,80}\))?[ \t]{0,4},[ \t]{0,4}){0,8})[A-Za-z_]\w*"#,
-        kind: .constant)
+        kind: .symbolVariable)
 
     /// The `case` of an enum case declaration (`case a, b`) is a declaration
     /// keyword, not the control keyword of a `switch` (`case .a:`).

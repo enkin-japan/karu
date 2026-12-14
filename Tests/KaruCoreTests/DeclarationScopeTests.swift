@@ -327,7 +327,10 @@ struct DeclarationScopePythonTests {
         let all = Set(result.declarations.map(\.name))
         #expect(listed == ["first", "x", "p", "j"])
         #expect(all.isSuperset(of: ["a", "b", "c", "y", "q", "os"]))
-        #expect(result.table.variables == ["first", "x", "p", "j"])
+        // H1: imported module names are table types (the highlighter's
+        // namespace colour), so the alias `j` is no table variable.
+        #expect(result.table.variables == ["first", "x", "p"])
+        #expect(result.table.types == ["os", "json", "j"])
         #expect(result.completionSymbols == result.table.all)
     }
 

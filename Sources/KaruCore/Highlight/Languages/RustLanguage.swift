@@ -16,9 +16,10 @@ import Foundation
 ///
 /// **Categories by position** (T17.7, VS Code's Rust grammar): control-flow
 /// keywords (`for`, `match`, `return`, …) apart from the others; a path
-/// segment before `::` a type; `name(` a call; a field after `.` and an
-/// all-caps constant uncoloured (`constant.other.caps`); every other
-/// identifier a variable. Escapes: `\xHH`, `\u{…}`.
+/// segment before `::` a type (a module's too, `use std::collections::`:
+/// VS Code's namespace colour is the type colour); `name(` a call; a field
+/// after `.` a variable (H1). Every other identifier follows
+/// `identifierPolicy`. Escapes: `\xHH`, `\u{…}`.
 public enum RustLanguage {
     /// See `JSONLanguage.buildCount`.
     nonisolated(unsafe) public static var buildCount = 0
@@ -38,13 +39,16 @@ public enum RustLanguage {
         "use", "where",
     ]
 
-    /// Rust's identifiers (T17.7): types from the table, every other name a
-    /// variable — also a function's name where it is not declared or called
-    /// (VS Code's `variable.other`).
+    /// Rust's identifiers (T17.7, H1): types from the table (also in call
+    /// form: a tuple struct's constructor), every other name a variable —
+    /// also a function's name where it is not declared or called (VS Code's
+    /// `variable.other`); all-caps names (`const` / `static` items)
+    /// constants where declared and used.
     static let identifierPolicy: IdentifierPolicy = {
         var roles = IdentifierPolicy.declarationRoles
         roles[.variable] = .symbolVariable
-        return IdentifierPolicy(tableFunctions: false, otherIdentifiers: .symbolVariable, roles: roles)
+        return IdentifierPolicy(tableFunctions: false, otherIdentifiers: .symbolVariable, roles: roles,
+                                typesBeforeCalls: true, upperSnakeConstants: true)
     }()
 
     /// Common standard-library types / enum variants, coloured as types.
@@ -104,12 +108,12 @@ public enum RustLanguage {
                 LanguageRule(pattern: #"(?<=[(, \t])(?<=#\[derive\([^)\r\n]{0,200})[A-Za-z_]\w*"#, kind: .type),
                 // A `use` path's last names (`use std::fmt;`) uncoloured; the
                 // segments before `::` are types (`scopeQualifier`).
-                LanguageRule(pattern: #"(?<=[ \t:{,])(?<=^[ \t]{0,32}(?:pub(?:\([\w ]{0,16}\))?[ \t]{1,8})?use[ \t]{1,8}[\w:{}, \t]{0,200})[A-Za-z_]\w*(?![ \t]*::)"#,
+                LanguageRule(pattern: #"(?<=[ \t:{,])(?<=^[ \t]{0,32}(?:pub(?:\([\w ]{0,16}\))?[ \t]{1,8})?use[ \t]{1,8}[\w:{}, \t]{0,200})[A-Za-z_]\w*+(?![ \t]*::)"#,
                              kind: .plain),
                 SyntaxRules.call(),
                 SyntaxRules.scopeQualifier,
-                SyntaxRules.member(.plain),
-                SyntaxRules.upperSnake(.plain),
+                SyntaxRules.member(.symbolVariable),
+                // All-caps names are the identifier pass's (`upperSnakeConstants`).
             ],
             keywords: keywords,
             builtins: types,

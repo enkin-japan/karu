@@ -95,12 +95,34 @@ public enum PythonLanguage {
         pattern: #"(?<!\w)(?=[A-Za-z_]\w*[ \t]*=(?!=))(?<=\([ \t]{0,8}|\([^()\r\n]{0,160},[ \t]{0,8})[A-Za-z_]\w*"#,
         kind: .parameter)
 
-    /// Python's identifiers (M17 T17.7): VS Code colours no references to
-    /// declared names, only the declarations themselves — `def` / `class`
-    /// names and parameters — so the symbol table is not used for colour.
-    static let identifierPolicy = IdentifierPolicy(tableFunctions: false, tableTypes: false,
-                                                   tableVariables: false,
-                                                   roles: IdentifierPolicy.declarationRoles)
+    /// Python's identifiers (H1: VS Code with semantic highlighting, as
+    /// Pylance colours them). Declarations take their roles — `def` /
+    /// `class` names, parameters, and every other binding (variables, class
+    /// attributes, `global` / `nonlocal`) the variable colour; a reference
+    /// takes its declaration's colour from the table. Members are functions
+    /// when called, else variables; all-caps names constants; a name the
+    /// file does not declare (imported from another file, a library class)
+    /// is classified by its spelling — a type when capitalised with a
+    /// lowercase letter, a function when called, else a variable. Imported
+    /// module names — the first name of each `import` path, an `as` alias,
+    /// the first name of a `from` path — are types, VS Code's namespace
+    /// colour (the scan notes them as table types, see
+    /// `PythonDeclarationWalker`), so `os.path`'s `os` keeps the colour it
+    /// has in `import os`; later segments of a dotted path read as members
+    /// (variables). A bare function name yields to a parameter or
+    /// local of the same name (VH5, `functionNamesYieldToLocalBindings`).
+    /// Not resolved across files: `from collections
+    /// import defaultdict` makes `defaultdict(…)` a function.
+    static let identifierPolicy: IdentifierPolicy = {
+        var roles = IdentifierPolicy.declarationRoles
+        for kind in [DeclarationScan.DeclarationKind.variable, .property, .global, .nonlocal] {
+            roles[kind] = .symbolVariable
+        }
+        return IdentifierPolicy(otherIdentifiers: .symbolVariable, roles: roles,
+                                functionNamesYieldToLocalBindings: true,
+                                callsAreFunctions: true, membersSkipTable: true, typesBeforeCalls: true,
+                                upperSnakeConstants: true, unresolvedBySpelling: true)
+    }()
 
     public static func make() -> LanguageDefinition {
         buildCount += 1

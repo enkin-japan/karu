@@ -78,7 +78,10 @@ public enum CppLanguage {
     )
 
     /// C++'s identifiers (T17.7): the whole table, every other name a
-    /// variable; functions, types and parameters at their declarations. A
+    /// variable; functions, types and parameters at their declarations;
+    /// template type parameters types (the scan notes them as table types).
+    /// H1: a table type keeps its colour in call form (`Animal("a")`, a
+    /// constructor) and `new Animal(…)` is a type (`typesBeforeCalls`). A
     /// bare function name yields to a parameter, local or member of the same
     /// name (VH5, `functionNamesYieldToLocalBindings`).
     static let identifierPolicy: IdentifierPolicy = {
@@ -86,7 +89,7 @@ public enum CppLanguage {
         roles[.variable] = .symbolVariable
         roles[.property] = .symbolVariable
         return IdentifierPolicy(otherIdentifiers: .symbolVariable, roles: roles,
-                                functionNamesYieldToLocalBindings: true)
+                                functionNamesYieldToLocalBindings: true, typesBeforeCalls: true)
     }()
 
     public static func make() -> LanguageDefinition {

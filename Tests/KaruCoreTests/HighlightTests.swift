@@ -186,8 +186,12 @@ private func documentSpans(_ def: LanguageDefinition, _ source: String) -> [[(te
     #expect(kind(of: "Console", in: spans(cs, "Console.WriteLine(x);")) == .symbolVariable)
     #expect(kind(of: "WriteLine", in: spans(cs, "Console.WriteLine(x);")) == .symbolFunction)
 
+    // H1: Java's objects and members are the identifier pass's (no rule
+    // token; `System` is a variable there, `otherIdentifiers`).
     let java = JavaLanguage.make()
-    #expect(kind(of: "System", in: spans(java, "System.out.println(x);")) == .symbolVariable)
+    #expect(kind(of: "System", in: spans(java, "System.out.println(x);")) == nil)
+    #expect(kind(of: "println", in: spans(java, "System.out.println(x);")) == .symbolFunction)
+    #expect(JavaLanguage.identifierPolicy.otherIdentifiers == .symbolVariable)
 
     let bash = BashLanguage.make()
     let pairs = spans(bash, "echo hi | grep x")

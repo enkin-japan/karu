@@ -416,7 +416,8 @@ struct SyntaxConstantTests {
     }
 
     /// Go: `const` names (single-line and grouped) are flagged, `var` names
-    /// are not; no other brace language flags anything.
+    /// are not; C# flags its `const` locals and fields (H1); no other brace
+    /// language flags anything.
     @Test func goConstDeclarationsAreFlaggedByTheWalker() {
         let go = constFlags("go", """
             package main
@@ -444,12 +445,21 @@ struct SyntaxConstantTests {
         for (language, text) in [("rust", "const A: i32 = 1;\nstatic B: i32 = 2;\nfn f() { let c = 1; }\n"),
                                  ("c", "const int a = 1;\nint f(void) { const int b = 2; return b; }\n"),
                                  ("cpp", "const int a = 1;\nconstexpr int b = 2;\n"),
-                                 ("csharp", "class K { const int A = 1; }\n"),
                                  ("java", "class K { static final int A = 1; }\n"),
                                  ("swift", "let a = 1\nvar b = 2\n")] {
             let scan = DeclarationScan.scan(text: text, languageIdentifier: language)
             #expect(scan.constantBits.isEmpty, "\(language)")
         }
+        let csharp = constFlags("csharp", """
+            class K {
+                const int A = 1, B = 2;
+                int c = 3;
+                static readonly int D = 4;
+                void F() { const string e = "x"; var g = e; }
+            }
+            """)
+        for name in ["A", "B", "e"] { #expect(flag(csharp, name) == true, "csharp: \(name)") }
+        for name in ["c", "D", "g"] { #expect(flag(csharp, name) == false, "csharp: \(name)") }
     }
 
     /// A scan without any `const` declaration stores no flag bytes.
@@ -778,10 +788,11 @@ struct SyntaxPositionRoleTests {
         #expect(p.colour(of: "total", in: "int g(void) { return total;") === function)
     }
 
-    /// Python colours declarations only (VS Code): `def` names, class names
-    /// and parameters — also a parameter that shadows a function or a
-    /// built-in — and no references.
-    @Test func pythonDeclarationsOnly() {
+    /// Python colours its declarations — `def` names, class names and
+    /// parameters, also a parameter that shadows a function or a built-in —
+    /// and (H1) references: a parameter reference takes the variable colour
+    /// (the table has `total` as a parameter too, so no function colour).
+    @Test func pythonDeclarationsAndReferences() {
         let p = Painter("def total():\n    pass\n\nclass Box:\n    def put(self, total, type):\n        return total\n",
                         language: "python")
         #expect(p.colour(of: "total", occurrence: 1) === theme.color(for: .symbolFunction))
@@ -789,7 +800,7 @@ struct SyntaxPositionRoleTests {
         #expect(p.colour(of: "self") === theme.color(for: .parameter))       // over the keyword rule
         #expect(p.colour(of: "total", occurrence: 2) === theme.color(for: .parameter))
         #expect(p.colour(of: "type", occurrence: 1) === theme.color(for: .parameter))   // over the built-in rule
-        #expect(p.colour(of: "total", occurrence: 3) == nil)                  // a reference
+        #expect(p.colour(of: "total", occurrence: 3) === theme.color(for: .symbolVariable))   // a reference
     }
 
     /// JS / TS: `const` bindings are constants at their declaration,
@@ -891,7 +902,8 @@ struct SyntaxPositionRoleTests {
     /// Roles are mapped through the edit journal before the rescan lands,
     /// and dropped where the text no longer reads the declared name.
     @Test func rolesFollowEditsBeforeTheRescan() {
-        let p = Painter("int total(int a) { return a; }\nint f(int total) { return total; }\n", language: "c")
+        let p = Painter("int total(int a) { return a; }\nint f(int total) { return total; }\n"
+                        + "int tally(void) { return 0; }\n", language: "c")
         #expect(p.colour(of: "total", occurrence: 2) === theme.color(for: .parameter))
         // Insert above, then repaint at once (the debounced rescan has not run).
         p.textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 0), with: "/* x */\n")
@@ -899,12 +911,15 @@ struct SyntaxPositionRoleTests {
         #expect(p.engine.analysis.publishedDeclarations?.journal.isEmpty == false)
         p.engine.appearanceDidChange()
         #expect(p.colour(of: "total", occurrence: 2) === theme.color(for: .parameter))
-        // Rename the parameter: its old role no longer applies there.
+        // Rename the parameter after a function: its old role no longer
+        // applies there, so the bare name takes the function's colour (H1:
+        // a plain identifier would take the parameter's own colour, the
+        // variable colour, and not show the role was dropped).
         let paramAt = p.ns.range(of: "total", options: [], range: NSRange(location: p.ns.range(of: "f(").location,
                                                                              length: 20)).location
         p.textView.textStorage?.replaceCharacters(in: NSRange(location: paramAt, length: 5), with: "tally")
         p.engine.appearanceDidChange()
-        #expect(p.colour(at: paramAt) == nil)
+        #expect(p.colour(at: paramAt) === theme.color(for: .symbolFunction))
     }
 
     /// A band repainted between an edit and its rescan (a scroll, or the
@@ -913,9 +928,11 @@ struct SyntaxPositionRoleTests {
     @Test func bandPaintedBeforeTheRescanIsRepaintedByIt() async {
         let p = Painter("def f(count):\n    pass\n", language: "python")
         #expect(p.colour(at: 6) === theme.color(for: .parameter))
-        p.textView.textStorage?.replaceCharacters(in: NSRange(location: 6, length: 5), with: "tally")
+        // A type-spelt name: before the rescan it has no role and takes the
+        // spelling's type colour (H1), so the repaint is visible.
+        p.textView.textStorage?.replaceCharacters(in: NSRange(location: 6, length: 5), with: "Tally")
         p.engine.appearanceDidChange()
-        #expect(p.colour(at: 6) == nil)
+        #expect(p.colour(at: 6) === theme.color(for: .type))
         #expect(p.engine.paintedRange != nil)
         let deadline = Date().addingTimeInterval(10)
         while p.engine.analysis.declarations == nil, Date() < deadline {

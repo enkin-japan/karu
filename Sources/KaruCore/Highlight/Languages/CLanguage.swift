@@ -19,11 +19,10 @@ import Foundation
 ///
 /// **Categories by position** (T17.7, as VS Code's C grammar scopes them):
 /// preprocessor directives and control-flow keywords are control keywords; a
-/// `#define`d name a keyword; `name(` a function call; `obj.` / `obj->` and
-/// the member after them variables; printf conversions in strings
-/// (`%zu`) placeholders. Other identifiers stay uncoloured: VS Code colours
-/// neither local variables nor struct / typedef names in C, only function
-/// names and parameters at their declarations (`identifierPolicy`).
+/// `#define`d name a keyword (an all-caps one a constant, H1); `name(` a
+/// function call; `obj.` / `obj->` and the member after them variables;
+/// printf conversions in strings (`%zu`) placeholders. Other identifiers
+/// follow `identifierPolicy` (H1: VS Code with semantic highlighting).
 /// Escapes: `\xH…`, `\uHHHH`, `\UHHHHHHHH`, octal.
 public enum CLanguage {
     /// See `JSONLanguage.buildCount`.
@@ -104,14 +103,27 @@ public enum CLanguage {
     /// the keyword colour).
     static let macroNameRule = LanguageRule(pattern: #"(?<=#define[ \t]{1,8})[A-Za-z_]\w*"#, kind: .keyword)
 
-    /// C's identifiers (T17.7): functions from the table (declarations and
-    /// `name(` calls) and function / parameter roles; no variable or type
-    /// colours for references. A bare function name yields to a parameter
-    /// or local of the same name (VH5, `functionNamesYieldToLocalBindings`).
-    static let identifierPolicy = IdentifierPolicy(tableTypes: false, tableVariables: false,
+    /// An all-caps name a `#define` introduces (`#define LIMIT 10`): a
+    /// constant, the colour `identifierPolicy` gives it where it is used
+    /// (H1). Before `macroNameRule`; a function-like macro's name keeps its
+    /// function role.
+    static let macroConstantRule = LanguageRule(
+        pattern: #"(?<=#define[ \t]{1,8})(?=[A-Z0-9_]*[A-Z])[A-Z_][A-Z0-9_]+(?!\w)"#, kind: .constant)
+
+    /// C's identifiers (H1: VS Code with semantic highlighting). Functions
+    /// and types from the table — struct / union / enum / typedef names in
+    /// the type colour at their declarations and uses — and function /
+    /// parameter roles; all-caps names (macros, enum constants) constants
+    /// where declared and used; every other identifier (locals, globals,
+    /// parameters in the body) a variable. A bare function name yields to a
+    /// parameter or local of the same name (VH5,
+    /// `functionNamesYieldToLocalBindings`).
+    static let identifierPolicy = IdentifierPolicy(tableVariables: false, otherIdentifiers: .symbolVariable,
                                                    roles: [.function: .symbolFunction, .method: .symbolFunction,
+                                                           .class: .type, .type: .type,
                                                            .parameter: .parameter],
-                                                   functionNamesYieldToLocalBindings: true)
+                                                   functionNamesYieldToLocalBindings: true,
+                                                   upperSnakeConstants: true)
 
     /// Preprocessor / include / number rules shared with C++ (comments,
     /// strings and character literals are the profile's).
@@ -135,7 +147,7 @@ public enum CLanguage {
         return LanguageDefinition(
             identifier: "c",
             fileExtensions: ["c", "h"],
-            rules: baseRules() + [
+            rules: [directiveRule, macroConstantRule] + baseRules().dropFirst() + [
                 wordRule(controlKeywords, kind: .controlKeyword),
                 wordRule(otherKeywords, kind: .keyword),
                 // Standard-library functions / macros after keywords

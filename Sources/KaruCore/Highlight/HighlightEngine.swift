@@ -1140,8 +1140,9 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
             guard var role = policy.roles[kind],
                   ns.compare(name, options: .literal, range: NSRange(location: live, length: length)) == .orderedSame
             else { return }
-            // The walker flagged a `const` declaration's binding (VH4).
-            if kind == .variable, isConstant, policy.constDeclarationsAreConstants {
+            // The walker flagged a `const` declaration's binding (VH4; a C#
+            // `const` field is a property, H1).
+            if kind == .variable || kind == .property, isConstant, policy.constDeclarationsAreConstants {
                 role = .constant
             }
             if let last = out.last, NSMaxRange(last.range) > live { return }
@@ -1207,15 +1208,24 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
     /// The identifier tokens of `range` (pure, T17.7): applies `roles`
     /// (ascending live ranges) to the overridable `tokens` of the same range
     /// (in place), then classifies every identifier in the gaps the tokens
-    /// leave — a role at its exact range, else the symbol table (the
-    /// categories `policy` enables), else `policy.otherIdentifiers`.
+    /// leave in the order `IdentifierPolicy` documents — a role at its exact
+    /// range, a member, a name after `new`, the symbol table (the categories
+    /// `policy` enables), the spelling switches, the call form, else
+    /// `policy.otherIdentifiers`.
     ///
     /// VH5: a table function not in call form (`name(`, blanks allowed) is
     /// no function when `policy.bareFunctionNamesAreNotFunctions` and no
     /// `::` precedes it, or when `policy.functionNamesYieldToLocalBindings`
     /// and `shadowed(name, offset)` says a local binding hides it there (a
     /// `::`-qualified name is never a local). It then falls through to the
-    /// type / variable categories and `otherIdentifiers`.
+    /// later categories and `otherIdentifiers`.
+    ///
+    /// H1, `policy.typesBeforeCalls`: before the gaps, a call-rule token
+    /// (`.symbolFunction` in call form) right after `new`, and a call-rule or
+    /// object-rule token (`.symbolVariable` followed by `.`) naming a table
+    /// type, become `.type` in `tokens`; with `policy.tableConstants` an
+    /// object-rule token naming a table constant becomes `.constant`.
+    // swiftlint:disable:next function_body_length cyclomatic_complexity
     nonisolated static func identifierTokens(in ns: NSString, range: NSRange,
                                              tokens: inout [(range: NSRange, kind: TokenKind)],
                                              roles: [(range: NSRange, kind: TokenKind)],
@@ -1238,7 +1248,12 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
             }
         }
         let table = table.flatMap { $0.isEmpty ? nil : $0 }
-        guard !roles.isEmpty || table != nil || policy.otherIdentifiers != nil else { return out }
+        if policy.typesBeforeCalls || policy.tableConstants {
+            retypeRuleTokens(&tokens, in: ns, types: policy.typesBeforeCalls && policy.tableTypes ? table?.types : nil,
+                             constants: policy.tableConstants ? table?.constants : nil,
+                             afterNew: policy.typesBeforeCalls)
+        }
+        guard !roles.isEmpty || table != nil || policy.classifiesWithoutTable else { return out }
 
         let band = ns.substring(with: range)
         let bandNS = band as NSString
@@ -1247,6 +1262,14 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
         var nextRole = 0
         let shadowed = policy.functionNamesYieldToLocalBindings ? shadowed : nil
         let bareCheck = policy.bareFunctionNamesAreNotFunctions || shadowed != nil
+        let spelling = policy.upperSnakeConstants || policy.unresolvedBySpelling
+
+        /// The spelling switches' kind for `word`, or nil.
+        func spelt(_ word: String) -> TokenKind? {
+            if policy.upperSnakeConstants, isUpperSnake(word) { return .constant }
+            if policy.unresolvedBySpelling, isSpeltLikeType(word) { return .type }
+            return nil
+        }
 
         func scanGap(_ gap: NSRange) {
             guard gap.length > 0 else { return }
@@ -1255,30 +1278,63 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
                 let absolute = NSRange(location: base + r.location, length: r.length)
                 while nextRole < roles.count, roles[nextRole].range.location < absolute.location { nextRole += 1 }
                 if nextRole < roles.count, roles[nextRole].range == absolute {
-                    out.append((absolute, roles[nextRole].kind))
+                    var kind = roles[nextRole].kind
+                    // An all-caps / type-spelt binding keeps the colour it
+                    // has where used.
+                    if kind == .symbolVariable, spelling, let other = spelt(bandNS.substring(with: r)) { kind = other }
+                    out.append((absolute, kind))
                     return
                 }
-                var kind = policy.otherIdentifiers
-                if let table {
-                    let word = bandNS.substring(with: r)
-                    var isFunction = policy.tableFunctions && table.functions.contains(word)
-                    if isFunction, bareCheck, !isCalled(ns, after: NSMaxRange(absolute)) {
-                        let qualified = isQualified(ns, before: absolute.location)
-                        if policy.bareFunctionNamesAreNotFunctions, !qualified {
-                            isFunction = false
-                        } else if !qualified, let shadowed, shadowed(word, absolute.location) {
-                            isFunction = false
-                        }
-                    }
-                    if isFunction {
+                if policy.membersSkipTable, isMember(ns, before: absolute.location) {
+                    let kind: TokenKind
+                    if isCalled(ns, after: NSMaxRange(absolute)) {
                         kind = .symbolFunction
-                    } else if policy.tableTypes, table.types.contains(word) {
-                        kind = .type
-                    } else if policy.tableVariables, table.variables.contains(word) {
+                    } else if policy.upperSnakeConstants, isUpperSnake(bandNS.substring(with: r)) {
+                        kind = .constant
+                    } else {
                         kind = .symbolVariable
                     }
+                    out.append((absolute, kind))
+                    return
                 }
-                if let kind { out.append((absolute, kind)) }
+                if policy.typesBeforeCalls, followsNew(ns, before: absolute.location) {
+                    out.append((absolute, .type))
+                    return
+                }
+                var kind: TokenKind?
+                if let table {
+                    let word = bandNS.substring(with: r)
+                    if policy.typesBeforeCalls, policy.tableTypes, table.types.contains(word) {
+                        kind = .type
+                    } else {
+                        var isFunction = policy.tableFunctions && table.functions.contains(word)
+                        if isFunction, bareCheck, !isCalled(ns, after: NSMaxRange(absolute)) {
+                            let qualified = isQualified(ns, before: absolute.location)
+                            if policy.bareFunctionNamesAreNotFunctions, !qualified {
+                                isFunction = false
+                            } else if !qualified, let shadowed, shadowed(word, absolute.location) {
+                                isFunction = false
+                            }
+                        }
+                        if isFunction {
+                            kind = .symbolFunction
+                        } else if policy.tableTypes, table.types.contains(word) {
+                            kind = .type
+                        } else if policy.tableConstants, table.constants.contains(word) {
+                            kind = .constant
+                        } else if spelling, let other = spelt(word) {
+                            kind = other
+                        } else if policy.tableVariables, table.variables.contains(word) {
+                            kind = .symbolVariable
+                        }
+                    }
+                } else if spelling {
+                    kind = spelt(bandNS.substring(with: r))
+                }
+                if kind == nil, policy.callsAreFunctions, isCalled(ns, after: NSMaxRange(absolute)) {
+                    kind = .symbolFunction
+                }
+                if let kind = kind ?? policy.otherIdentifiers { out.append((absolute, kind)) }
             }
         }
 
@@ -1323,6 +1379,117 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
 
     /// Units `isCalled` / `isQualified` look past an identifier.
     private nonisolated static let adjacentLimit = 64
+
+    /// Whether the next character after `end`, past blanks (spaces and tabs,
+    /// at most `adjacentLimit` units), is `.` (H1: the object of a member
+    /// access).
+    nonisolated static func isObject(_ ns: NSString, after end: Int) -> Bool {
+        var i = end
+        let limit = min(ns.length, end + adjacentLimit)
+        while i < limit {
+            switch ns.character(at: i) {
+            case 32, 9: i += 1
+            case 46: return i + 1 >= ns.length || ns.character(at: i + 1) != 46
+            default: return false
+            }
+        }
+        return false
+    }
+
+    /// Whether `.` ends right before `start`, blanks allowed in between,
+    /// directly after an operand (H1: a member name). Not after another `.`
+    /// (a range or spread operator, `..` / `...`), a blank or a line start
+    /// (Python's relative import `from .models`).
+    nonisolated static func isMember(_ ns: NSString, before start: Int) -> Bool {
+        var i = start - 1
+        let limit = max(0, start - adjacentLimit)
+        while i >= limit, ns.character(at: i) == 32 || ns.character(at: i) == 9 { i -= 1 }
+        guard i >= 1, ns.character(at: i) == 46 else { return false }
+        switch ns.character(at: i - 1) {
+        case 46, 32, 9, 10, 13: return false
+        default: return true
+        }
+    }
+
+    /// Whether the keyword `new` and at least one blank precede `start`
+    /// (H1: an instantiated type).
+    nonisolated static func followsNew(_ ns: NSString, before start: Int) -> Bool {
+        var i = start - 1
+        guard i >= 3, ns.character(at: i) == 32 || ns.character(at: i) == 9 else { return false }
+        let limit = max(0, start - adjacentLimit)
+        while i >= limit, ns.character(at: i) == 32 || ns.character(at: i) == 9 { i -= 1 }
+        guard i >= 2, ns.character(at: i) == 119, ns.character(at: i - 1) == 101,
+              ns.character(at: i - 2) == 110 else { return false }                  // w e n
+        return i == 2 || !isIdentifierUnit(ns.character(at: i - 3))
+    }
+
+    @inline(__always)
+    private nonisolated static func isIdentifierUnit(_ u: unichar) -> Bool {
+        u == 95 || u == 36 || (48...57).contains(u) || (65...90).contains(u) || (97...122).contains(u) || u >= 128
+    }
+
+    /// An all-caps name of at least two units with a letter, not starting
+    /// with a digit (`SyntaxRules.upperSnake`'s shape: `MAX_SIZE`, `LIMIT`,
+    /// `A1`; not `T`, `__`, `HTTPServer`).
+    nonisolated static func isUpperSnake(_ word: String) -> Bool {
+        var count = 0
+        var letter = false
+        for u in word.utf16 {
+            switch u {
+            case 65...90: letter = true
+            case 48...57: if count == 0 { return false }
+            case 95: break
+            default: return false
+            }
+            count += 1
+        }
+        return count >= 2 && letter
+    }
+
+    /// An uppercase first letter and a lowercase letter somewhere (`Tool`,
+    /// `OrderedDict`, `HTTPServer`; not `T`, `MAX`, `_Private`).
+    nonisolated static func isSpeltLikeType(_ word: String) -> Bool {
+        let units = word.utf16
+        guard let first = units.first, (65...90).contains(first) else { return false }
+        return units.contains { (97...122).contains($0) }
+    }
+
+    /// H1, `IdentifierPolicy.typesBeforeCalls` / `.tableConstants`, over
+    /// the rule tokens: a call-rule token (`.symbolFunction`, an identifier
+    /// in call form) right after `new` (`afterNew`), and a call-rule or
+    /// object-rule token (`.symbolVariable` followed by `.`) whose name is in
+    /// `types`, become `.type`; an object-rule token whose name is in
+    /// `constants` becomes `.constant`.
+    nonisolated static func retypeRuleTokens(_ tokens: inout [(range: NSRange, kind: TokenKind)], in ns: NSString,
+                                             types: Set<String>?, constants: Set<String>? = nil,
+                                             afterNew: Bool = true) {
+        let types = types.flatMap { $0.isEmpty ? nil : $0 }
+        let constants = constants.flatMap { $0.isEmpty ? nil : $0 }
+        guard afterNew || types != nil || constants != nil else { return }
+        for index in tokens.indices {
+            let kind = tokens[index].kind
+            guard kind == .symbolFunction || kind == .symbolVariable else { continue }
+            let r = tokens[index].range
+            guard r.length > 0, NSMaxRange(r) <= ns.length else { continue }
+            let first = ns.character(at: r.location)
+            guard first == 95 || first == 36 || (65...90).contains(first) || (97...122).contains(first) else { continue }
+            if kind == .symbolFunction {
+                guard isCalled(ns, after: NSMaxRange(r)) else { continue }
+                if afterNew, followsNew(ns, before: r.location) {
+                    tokens[index].kind = .type
+                    continue
+                }
+                if let types, types.contains(ns.substring(with: r)) { tokens[index].kind = .type }
+            } else if types != nil || constants != nil, isObject(ns, after: NSMaxRange(r)) {
+                let word = ns.substring(with: r)
+                if let types, types.contains(word) {
+                    tokens[index].kind = .type
+                } else if let constants, constants.contains(word) {
+                    tokens[index].kind = .constant
+                }
+            }
+        }
+    }
 
     // MARK: - Function shadowing (VH5)
 

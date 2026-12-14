@@ -32,6 +32,13 @@ struct DeclarationBuilder: Sendable {
     /// not) as a variable, parameter or property (VH5: a function of that
     /// name may be shadowed, `DeclarationScan.shadowableFunctionNames`).
     private var masks: [UInt8] = []
+    /// Per name, only when `tracksConstants` (H1): 1 declared in a `const`
+    /// declaration, 2 declared as another variable, parameter or property.
+    /// A name with exactly 1 enters `SymbolTable.constants`.
+    private var constMasks: [UInt8] = []
+    /// `DeclarationScan.tracksConstants(languageIdentifier)`.
+    private let tracksConstants: Bool
+    private var constants = Set<String>()
     private(set) var encoded: [UInt8] = []
     private var lastLocation = 0
     /// Declarations encoded so far, and a seek point (`encoded` index,
@@ -82,6 +89,7 @@ struct DeclarationBuilder: Sendable {
     init(languageIdentifier: String, scopeOnly: Bool = false) {
         self.languageIdentifier = languageIdentifier
         self.scopeOnly = scopeOnly
+        self.tracksConstants = !scopeOnly && DeclarationScan.tracksConstants(languageIdentifier)
     }
 
     var scopeCount: Int { order.count }
@@ -132,6 +140,7 @@ struct DeclarationBuilder: Sendable {
         nameShards[shard][name] = index
         names.append(name)
         masks.append(0)
+        if tracksConstants { constMasks.append(0) }
         return index
     }
 
@@ -171,6 +180,13 @@ struct DeclarationBuilder: Sendable {
         default: break
         }
         masks[Int(index)] |= bit
+        if tracksConstants {
+            if constant {
+                constMasks[Int(index)] |= 1
+            } else if bit & 128 != 0 {
+                constMasks[Int(index)] |= 2
+            }
+        }
         if declarationCount > 0, declarationCount % DeclarationScan.seekStride == 0 {
             seeks.append(Int32(clamping: encoded.count))
             seeks.append(Int32(clamping: lastLocation))
@@ -307,6 +323,8 @@ struct DeclarationBuilder: Sendable {
                     types.insert(names[i])
                     masks[i] |= 64
                 }
+                // Few names: no reservation (H1).
+                if tracksConstants, constMasks[i] == 1, masks[i] & 64 == 0 { constants.insert(names[i]) }
                 if mask & 4 != 0 { variableCandidates.append(i) }
             case 2:
                 guard variableCursor < variableCandidates.count else {
@@ -362,7 +380,8 @@ struct DeclarationBuilder: Sendable {
     /// The finished scan (after `finishStep` returned true): assembles the
     /// products, nothing proportional to the names is computed here.
     func makeScan(documentLength: Int) -> DeclarationScan {
-        let table = WordIndex.SymbolTable(functions: functions, types: types, variables: variables)
+        let table = WordIndex.SymbolTable(functions: functions, types: types, variables: variables,
+                                          constants: constants)
         // Exact-size copies: the streams grew by doubling and are held for
         // as long as the version is current.
         return DeclarationScan(languageIdentifier: languageIdentifier, table: table,

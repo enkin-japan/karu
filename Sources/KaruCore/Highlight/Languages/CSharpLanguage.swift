@@ -74,15 +74,20 @@ public enum CSharpLanguage {
         kind: .type)
 
     /// C#'s identifiers (T17.7): the whole table, every other name a
-    /// variable. A bare method name (a method group) yields to a parameter,
-    /// local, field or property of the same name (VH5,
+    /// variable. H1: `const` locals and fields are constants at their
+    /// declarations and where used (`tableConstants`); a table type keeps
+    /// its colour in call form and `new Animal(…)` is a type
+    /// (`typesBeforeCalls`). A bare method name (a method group) yields to a
+    /// parameter, local, field or property of the same name (VH5,
     /// `functionNamesYieldToLocalBindings`).
     static let identifierPolicy: IdentifierPolicy = {
         var roles = IdentifierPolicy.declarationRoles
         roles[.variable] = .symbolVariable
         roles[.property] = .symbolVariable
         return IdentifierPolicy(otherIdentifiers: .symbolVariable, roles: roles,
-                                functionNamesYieldToLocalBindings: true)
+                                constDeclarationsAreConstants: true,
+                                functionNamesYieldToLocalBindings: true, typesBeforeCalls: true,
+                                tableConstants: true)
     }()
 
     /// `\xH…`, `\uHHHH`, `\UHHHHHHHH`.

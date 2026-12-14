@@ -149,13 +149,21 @@ public struct WordIndex: Sendable {
         public let functions: Set<String>
         public let types: Set<String>
         public let variables: Set<String>
+        /// Names whose every declaration is a flagged `const` one and that
+        /// are neither functions nor types (H1, the highlighter's constant
+        /// colour where they are used; `IdentifierPolicy.tableConstants`).
+        /// Filled only for `DeclarationScan.tracksConstants` languages; a
+        /// listed constant is in `variables` too.
+        public let constants: Set<String>
 
         public init(functions: Set<String> = [],
                     types: Set<String> = [],
-                    variables: Set<String> = []) {
+                    variables: Set<String> = [],
+                    constants: Set<String> = []) {
             self.functions = functions
             self.types = types
             self.variables = variables
+            self.constants = constants
         }
 
         /// The empty table (unsupported languages, or a released module).
@@ -166,7 +174,7 @@ public struct WordIndex: Sendable {
         public var all: Set<String> { functions.union(types).union(variables) }
 
         public var isEmpty: Bool {
-            functions.isEmpty && types.isEmpty && variables.isEmpty
+            functions.isEmpty && types.isEmpty && variables.isEmpty && constants.isEmpty
         }
     }
 

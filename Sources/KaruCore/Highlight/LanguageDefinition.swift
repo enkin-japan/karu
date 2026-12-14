@@ -68,24 +68,43 @@ public enum TokenKind: Hashable, Sendable, CaseIterable {
 /// How the highlighter colours identifiers the language rules leave
 /// uncoloured (M17 T17.7, plan §6: "位置确定的语法角色优先于全文符号表").
 ///
+/// The reference is VS Code with semantic highlighting on (H1, 2026-12):
+/// a name has the same colour where it is used as where it is declared, and
+/// an identifier with no more specific category takes the variable colour
+/// (`otherIdentifiers`). Before H1 the reference was VS Code with TextMate
+/// grammars only, which colours few references.
+///
 /// In the gaps between rule tokens every identifier is classified, first
 /// match wins:
 /// 1. **Position role**: a declaration of the published `DeclarationScan`
 ///    at exactly this range (mapped through the edit journal) takes
 ///    `roles[kind]` — also over an overridable rule token of the same range
 ///    (`HighlightEngine.overridableByRoles`: a parameter named like a
-///    built-in, Python's `self` parameter).
-/// 2. **Symbol table**: a file-wide declared function / type / variable
-///    name, each category only when enabled here. A table function is a
-///    function in call form (`name(`); otherwise (VH5) it is not one when
-///    `bareFunctionNamesAreNotFunctions` holds (unless after `::`), or when
-///    `functionNamesYieldToLocalBindings` holds and the name is shadowed
-///    there — the type and variable categories then still apply.
-/// 3. `otherIdentifiers` (JS / TS, C++, C#, Go, Rust: VS Code colours every
-///    reference as a variable).
+///    built-in, Python's `self` parameter). A role in the variable colour
+///    yields to `upperSnakeConstants` / `unresolvedBySpelling` (an all-caps
+///    binding is a constant at its declaration too).
+/// 2. **Member** (`membersSkipTable`): a name right after `.` is a function
+///    when called, else a variable (a constant when all-caps and
+///    `upperSnakeConstants`); never looked up in the table.
+/// 3. **After `new`** (`typesBeforeCalls`): a type.
+/// 4. **Symbol table**: a file-wide declared function / type / constant /
+///    variable name, each category only when enabled here. A table function
+///    is a function in call form (`name(`); otherwise (VH5) it is not one
+///    when `bareFunctionNamesAreNotFunctions` holds (unless after `::`), or
+///    when `functionNamesYieldToLocalBindings` holds and the name is
+///    shadowed there — the other categories then still apply. With
+///    `typesBeforeCalls` a table type wins over a table function.
+///    `upperSnakeConstants` and `unresolvedBySpelling` apply after the
+///    function, type and constant categories and before the variables.
+/// 5. **Call form** (`callsAreFunctions`): `name(` is a function.
+/// 6. `otherIdentifiers`.
+///
+/// `typesBeforeCalls` also re-classifies the call and object rules' tokens
+/// (`SyntaxRules.call` / `.object`): a call right after `new`, and a call
+/// or object naming a table type, are `.type`.
 ///
 /// Pure value, `Sendable`; the defaults keep the T17.4 behaviour (whole
-/// table, no roles).
+/// table, no roles, no H1 switches).
 public struct IdentifierPolicy: Sendable {
     public var tableFunctions: Bool
     /// VH5: a bare (not called) table-function name is not a function where
@@ -106,20 +125,53 @@ public struct IdentifierPolicy: Sendable {
     public var otherIdentifiers: TokenKind?
     /// Declaration kind → colour at the declared name.
     public var roles: [DeclarationScan.DeclarationKind: TokenKind]
-    /// A `.variable` declaration the walker read in a `const` declaration
-    /// (JS / TS `const x`: every declarator, destructuring and `for (const
-    /// …)` included; Go `const x` and `const ( … )` groups) is `.constant`.
+    /// A `.variable` or `.property` declaration the walker read in a `const`
+    /// declaration (JS / TS `const x`: every declarator, destructuring and
+    /// `for (const …)` included; Go `const x` and `const ( … )` groups; C#
+    /// `const` locals and fields) is `.constant`.
     /// The walker flags the declaration in the scan
     /// (`DeclarationScan.constantBits`); no text is read back.
     public var constDeclarationsAreConstants: Bool
     /// `$` is an identifier character (JS / TS).
     public var dollarIdentifiers: Bool
+    /// H1: a name with no role that the table does not resolve is a
+    /// function in call form (`name(`, `HighlightEngine.isCalled`) — for a
+    /// language without a call rule (Python).
+    public var callsAreFunctions: Bool
+    /// H1: a name right after `.` (not `..`) is a function when called, else
+    /// a variable, and is never looked up in the table (a field named like a
+    /// function keeps the variable colour).
+    public var membersSkipTable: Bool
+    /// H1: a table type keeps `.type` in call form (instantiation, a
+    /// conversion) and as the object of a member access, also over the call
+    /// and object rules' tokens; a name right after the `new` keyword is
+    /// `.type`.
+    public var typesBeforeCalls: Bool
+    /// H1: an all-caps name of at least two units with a letter (the shape
+    /// of `SyntaxRules.upperSnake`: `MAX_SIZE`, `LIMIT`, `A1`) is
+    /// `.constant` at its declaration and wherever it is used, unless the
+    /// table has it as a function or type.
+    public var upperSnakeConstants: Bool
+    /// H1: a name the table does not have as a function, type or constant
+    /// that is spelt like a type — an uppercase first letter and a
+    /// lowercase letter somewhere (`Tool`, `OrderedDict`) — is `.type`
+    /// (Python: names imported from other files and builtins of other
+    /// libraries, classified by their spelling).
+    public var unresolvedBySpelling: Bool
+    /// H1: names whose every declaration is a flagged `const` one
+    /// (`WordIndex.SymbolTable.constants`) are `.constant` where used. The
+    /// scan fills that set only for the languages of
+    /// `DeclarationScan.tracksConstants` (Go, C#).
+    public var tableConstants: Bool
 
     public init(tableFunctions: Bool = true, tableTypes: Bool = true, tableVariables: Bool = true,
                 otherIdentifiers: TokenKind? = nil,
                 roles: [DeclarationScan.DeclarationKind: TokenKind] = [:],
                 constDeclarationsAreConstants: Bool = false, dollarIdentifiers: Bool = false,
-                functionNamesYieldToLocalBindings: Bool = false, bareFunctionNamesAreNotFunctions: Bool = false) {
+                functionNamesYieldToLocalBindings: Bool = false, bareFunctionNamesAreNotFunctions: Bool = false,
+                callsAreFunctions: Bool = false, membersSkipTable: Bool = false, typesBeforeCalls: Bool = false,
+                upperSnakeConstants: Bool = false, unresolvedBySpelling: Bool = false,
+                tableConstants: Bool = false) {
         self.tableFunctions = tableFunctions
         self.functionNamesYieldToLocalBindings = functionNamesYieldToLocalBindings
         self.bareFunctionNamesAreNotFunctions = bareFunctionNamesAreNotFunctions
@@ -129,6 +181,19 @@ public struct IdentifierPolicy: Sendable {
         self.roles = roles
         self.constDeclarationsAreConstants = constDeclarationsAreConstants
         self.dollarIdentifiers = dollarIdentifiers
+        self.callsAreFunctions = callsAreFunctions
+        self.membersSkipTable = membersSkipTable
+        self.typesBeforeCalls = typesBeforeCalls
+        self.upperSnakeConstants = upperSnakeConstants
+        self.unresolvedBySpelling = unresolvedBySpelling
+        self.tableConstants = tableConstants
+    }
+
+    /// Whether the identifier pass can colour a name without roles or a
+    /// table (H1 switches).
+    var classifiesWithoutTable: Bool {
+        otherIdentifiers != nil || callsAreFunctions || membersSkipTable || typesBeforeCalls
+            || upperSnakeConstants || unresolvedBySpelling
     }
 
     /// The T17.4 behaviour: every table category, nothing else.

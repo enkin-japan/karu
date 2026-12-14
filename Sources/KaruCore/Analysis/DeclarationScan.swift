@@ -848,6 +848,13 @@ public struct DeclarationScan: Sendable, Equatable {
             || BraceLanguage(identifier: languageIdentifier) != nil
     }
 
+    /// Languages whose scan fills `SymbolTable.constants` (H1: Go and C#
+    /// colour a `const` name where it is used, `IdentifierPolicy.tableConstants`).
+    /// Others skip the per-name bookkeeping.
+    static func tracksConstants(_ languageIdentifier: String) -> Bool {
+        languageIdentifier == "go" || languageIdentifier == "csharp"
+    }
+
     /// The lexical profile of an embedding host — a language whose profile
     /// enters child languages (HTML, Markdown; T17.8c) — or nil. The host
     /// itself declares nothing; each embedded region of a child with a

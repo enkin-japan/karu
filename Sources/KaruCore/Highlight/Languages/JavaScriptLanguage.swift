@@ -72,8 +72,8 @@ public enum JavaScriptLanguage {
     public static let keywords: [String] = controlKeywords + otherKeywords
 
     /// Built-in classes, coloured as types (`support.class`,
-    /// `entity.name.type`) unless called (`new Map()`, a function) or used as
-    /// an object (`Object.keys`, a variable).
+    /// `entity.name.type`) unless called (`Map()`, a function; `new Map()`
+    /// is a type, H1) or used as an object (`Object.keys`, a variable).
     public static let builtinTypes: [String] = [
         "Object", "Array", "String", "Number", "Boolean", "Symbol", "BigInt",
         "Promise", "Set", "Map", "WeakMap", "WeakSet", "Date", "RegExp", "Error",
@@ -188,17 +188,22 @@ public enum JavaScriptLanguage {
     }
 
     /// Every identifier is a variable unless classified; declarations take
-    /// their role (`const` bindings constants). A function name is a
-    /// function only where declared or called (`name(`): VS Code colours a
-    /// reference to it (`export { f }`, a callback) as a variable, so the
-    /// table's functions are not used. Shared with TypeScript.
+    /// their role (`const` bindings constants). H1 (VS Code with semantic
+    /// highlighting): a table function is a function also where referenced
+    /// without parentheses (`const cb = greet`, `export { f }`) unless a
+    /// local binding of the same name hides it there (VH5,
+    /// `functionNamesYieldToLocalBindings`); a table class / type is a type
+    /// in every position — `new Animal(…)`, `Color.Red` — and any name
+    /// right after `new` is a type (`typesBeforeCalls`). Shared with
+    /// TypeScript.
     static let identifierPolicy: IdentifierPolicy = {
         var roles = IdentifierPolicy.declarationRoles
         for kind in [DeclarationScan.DeclarationKind.variable, .functionScopedVariable, .import, .property] {
             roles[kind] = .symbolVariable
         }
-        return IdentifierPolicy(tableFunctions: false, otherIdentifiers: .symbolVariable, roles: roles,
-                                constDeclarationsAreConstants: true, dollarIdentifiers: true)
+        return IdentifierPolicy(otherIdentifiers: .symbolVariable, roles: roles,
+                                constDeclarationsAreConstants: true, dollarIdentifiers: true,
+                                functionNamesYieldToLocalBindings: true, typesBeforeCalls: true)
     }()
 
     public static func make() -> LanguageDefinition {

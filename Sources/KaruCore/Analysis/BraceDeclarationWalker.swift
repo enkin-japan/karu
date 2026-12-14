@@ -294,6 +294,9 @@ struct BraceDeclarationWalker: Sendable {
         var clauseStart = false
         var caseLabel = false
         var typedefStatement = false
+        /// C# `const` statement: its declarators are flagged constant in
+        /// the scan (H1, the highlighter's constant colour).
+        var constStatement = false
         var isCatch = false
         /// Type body: the declared type name (constructor detection).
         var typeName: Int32 = -1
@@ -536,6 +539,7 @@ struct BraceDeclarationWalker: Sendable {
         frames[top].headerStart = -1
         frames[top].caseLabel = false
         frames[top].typedefStatement = false
+        frames[top].constStatement = false
         frames[top].angleDepth = 0
         closeInline(at: position, &b)
         frames[top].stmtStart = true
@@ -626,8 +630,8 @@ struct BraceDeclarationWalker: Sendable {
     /// Declares `t` in the scope the nearest declaring frame gives it.
     /// `constant`: listed like a file-level variable wherever it appears
     /// (Rust `const` / `static` items, also in traits and impls).
-    /// `constDeclaration`: a Go `const` name, flagged constant in the scan
-    /// (VH4; unrelated to `constant`, and only Go sets it).
+    /// `constDeclaration`: a Go or C# `const` name, flagged constant in the
+    /// scan (VH4, H1; unrelated to `constant`).
     @discardableResult
     private mutating func declare(_ t: DeclToken, _ kind: Kind, _ text: NSString,
                                   _ b: inout DeclarationBuilder, constant: Bool = false,
@@ -1191,7 +1195,7 @@ struct BraceDeclarationWalker: Sendable {
         case .declarator:
             if t.kind == .star || isAmp(t, text) { return 1 }
             if isName(t, text) {
-                frames[top].declName = declare(t, f.declKind, text, &b)
+                frames[top].declName = declare(t, f.declKind, text, &b, constDeclaration: f.constStatement)
                 frames[top].decl = .afterName
                 return 1
             }
@@ -1920,7 +1924,10 @@ struct BraceDeclarationWalker: Sendable {
         let text = a.text
         let role = frames[top].role
         guard let n = a.at(1) else { return a.final ? typeLedHeadStatement(a, &b) : 0 }
-        if isModifier(t, role: role, next: n) { return 1 }
+        if isModifier(t, role: role, next: n) {
+            if lang == .csharp, t.keyword == .const { frames[top].constStatement = true }
+            return 1
+        }
         switch t.keyword {
         case .if, .while, .switch, .for, .foreach, .lock, .fixed:
             frames[top].pending = .parenHeader
@@ -1986,6 +1993,7 @@ struct BraceDeclarationWalker: Sendable {
             guard n.kind == .less else { return 1 }
             let close = matchingAngle(a, 1)
             if close == Self.need { return 0 }
+            if close > 0 { noteTemplateParameters(a, close, &b) }
             return close > 0 ? close + 1 : 1
         case .package, .import:
             return expressionStatement()
@@ -2008,6 +2016,24 @@ struct BraceDeclarationWalker: Sendable {
         // Label `name:`.
         if role != .typeBody, isName(t, text), n.kind == .colon { return 2 }
         return typeLedHeadStatement(a, &b)
+    }
+
+    /// The type parameters of a C++ template header `template <…>` whose
+    /// `>` is at `close` (`typename T`, `class T`): table-only type
+    /// references (H1: the highlighter colours `T` as a type where declared
+    /// and used).
+    private mutating func noteTemplateParameters(_ a: Ahead, _ close: Int, _ b: inout DeclarationBuilder) {
+        guard lang == .cpp else { return }
+        var j = 2
+        while j + 1 < close, let t = a.at(j) {
+            if t.kind == .ident, t.keyword == .typename || t.keyword == .class,
+               let name = a.at(j + 1), isName(name, a.text) {
+                b.noteReference(a.text, name, kind: .type)
+                j += 2
+            } else {
+                j += 1
+            }
+        }
     }
 
     private enum Head {
@@ -2290,7 +2316,7 @@ struct BraceDeclarationWalker: Sendable {
         case .variable(let nameAt):
             guard let name = a.at(nameAt) else { return nil }
             let kind: Kind = frames[top].typedefStatement ? .type : variableKind()
-            frames[top].declName = declare(name, kind, text, &b)
+            frames[top].declName = declare(name, kind, text, &b, constDeclaration: frames[top].constStatement)
             frames[top].declKind = kind
             frames[top].decl = .afterName
             frames[top].stmtStart = false

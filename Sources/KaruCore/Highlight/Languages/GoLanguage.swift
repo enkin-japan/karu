@@ -11,7 +11,8 @@ import Foundation
 /// keywords (`import`, `defer`, `go`, `range`, …) apart from the others;
 /// `nil` / `true` / `false` / `iota` keywords; the package name a type;
 /// `name(` a call; printf verbs in strings placeholders; every other
-/// identifier a variable, `const` names constants. Escapes: `\xHH`, octal,
+/// identifier a variable, `const` names constants (where declared and
+/// used). Escapes: `\xHH`, octal,
 /// `\uHHHH`, `\UHHHHHHHH`.
 public enum GoLanguage {
     /// See `JSONLanguage.buildCount`.
@@ -54,15 +55,18 @@ public enum GoLanguage {
     public static let builtins: [String] = builtinFunctions + ["nil", "iota", "true", "false"]
 
     /// Go's identifiers (T17.7): every name a variable, `const` names
-    /// constants; functions, types and parameters at their declarations. A
-    /// bare function name yields to a parameter or local of the same name
-    /// (VH5, `functionNamesYieldToLocalBindings`).
+    /// constants (H1: also where used, `tableConstants`); functions, types
+    /// and parameters at their declarations; a table type keeps its colour
+    /// in call form (a conversion, `Celsius(x)`). A bare function name
+    /// yields to a parameter or local of the same name (VH5,
+    /// `functionNamesYieldToLocalBindings`).
     static let identifierPolicy: IdentifierPolicy = {
         var roles = IdentifierPolicy.declarationRoles
         roles[.variable] = .symbolVariable
         roles[.property] = .symbolVariable
         return IdentifierPolicy(otherIdentifiers: .symbolVariable, roles: roles,
-                                constDeclarationsAreConstants: true, functionNamesYieldToLocalBindings: true)
+                                constDeclarationsAreConstants: true, functionNamesYieldToLocalBindings: true,
+                                typesBeforeCalls: true, tableConstants: true)
     }()
 
     /// Builds a `\b(word1|word2|…)\b` rule producing `kind`.

@@ -12,11 +12,11 @@ import Foundation
 ///
 /// **Categories by position** (T17.7, VS Code's Java grammar): control-flow
 /// keywords (`new` included, `keyword.control.new`) apart from the others;
-/// primitive types types (`storage.type.primitive`); `name(` a call; `obj.`
-/// and `.member` variables; library classes types; the names of an `import`
-/// line uncoloured. Local variables are not coloured at their uses, only at
-/// their declarations (with parameters, fields, methods and classes).
-/// Escapes: `\uHHHH`, octal.
+/// primitive types types (`storage.type.primitive`); `name(` a call;
+/// library classes types; in an `import` / `package` line the capitalised
+/// names types (classes) and the package names uncoloured. Members and
+/// every other identifier follow `identifierPolicy` (H1: VS Code with
+/// semantic highlighting). Escapes: `\uHHHH`, octal.
 public enum JavaLanguage {
     /// See `JSONLanguage.buildCount`.
     nonisolated(unsafe) public static var buildCount = 0
@@ -56,22 +56,35 @@ public enum JavaLanguage {
         "hashCode", "toString", "valueOf", "parseInt",
     ]
 
-    /// The qualified name of an `import` / `package` line (uncoloured, as VS
-    /// Code: `storage.modifier.import`).
+    /// A name of an `import` / `package` line's qualified name: a class
+    /// (capitalised) a type, a package name uncoloured (H1; VS Code's
+    /// semantic tokens colour the class and the namespace apart). The
+    /// `static` of `import static` stays a keyword.
+    static let importTypeRule = LanguageRule(
+        pattern: #"(?<=[ \t.])(?<=\b(?:import|package)[ \t]{1,8}(?:static[ \t]{1,8})?[\w.]{0,200})(?!static\b)[A-Z]\w*+"#,
+        kind: .type)
     static let importRule = LanguageRule(
-        pattern: #"(?<=[ \t])(?<=\b(?:import|package)[ \t]{1,8}(?:static[ \t]{1,8})?)[\w.*]+"#, kind: .plain)
+        pattern: #"(?<=[ \t.])(?<=\b(?:import|package)[ \t]{1,8}(?:static[ \t]{1,8})?[\w.]{0,200})(?!static\b)[a-z_$]\w*+"#,
+        kind: .plain)
 
-    /// Java's identifiers (T17.7): functions and types from the table;
-    /// variables only at their declarations. A method is no value (VH5): a
-    /// table function is one only when called or in a method reference
-    /// (`Type::name`, `this::name`; `bareFunctionNamesAreNotFunctions`), so
-    /// a field named like a method is never function-coloured.
+    /// Java's identifiers (H1: VS Code with semantic highlighting):
+    /// functions and types from the table, every other name a variable;
+    /// all-caps names (`static final` constants, enum constants) constants
+    /// where declared and used. Members are functions when called, else
+    /// variables (constants when all-caps), never looked up in the table; a
+    /// table type keeps its colour as the object of a member access
+    /// (`Animal.create()`), and `new Animal(…)` is a type. A method is no
+    /// value (VH5): a table function is one only when called or in a method
+    /// reference (`Type::name`, `this::name`;
+    /// `bareFunctionNamesAreNotFunctions`), so a field named like a method
+    /// is never function-coloured.
     static let identifierPolicy: IdentifierPolicy = {
         var roles = IdentifierPolicy.declarationRoles
         roles[.variable] = .symbolVariable
         roles[.property] = .symbolVariable
-        return IdentifierPolicy(tableVariables: false, roles: roles,
-                                functionNamesYieldToLocalBindings: true, bareFunctionNamesAreNotFunctions: true)
+        return IdentifierPolicy(tableVariables: false, otherIdentifiers: .symbolVariable, roles: roles,
+                                functionNamesYieldToLocalBindings: true, bareFunctionNamesAreNotFunctions: true,
+                                membersSkipTable: true, typesBeforeCalls: true, upperSnakeConstants: true)
     }()
 
     /// Comments, text blocks, strings and character literals.
@@ -96,13 +109,14 @@ public enum JavaLanguage {
             rules: [
                 // Annotation name, e.g. the `Override` of `@Override`.
                 LanguageRule(pattern: #"(?<=@)[A-Za-z_]\w*"#, kind: .type),
+                importTypeRule,
                 importRule,
                 SyntaxRules.words(controlKeywords, .controlKeyword),
                 SyntaxRules.words(primitiveTypes, .type),
                 SyntaxRules.words(otherKeywords, .keyword),
                 SyntaxRules.call(),
-                SyntaxRules.object(),
-                SyntaxRules.member(.symbolVariable),
+                // Objects and members are the identifier pass's
+                // (`membersSkipTable`, `typesBeforeCalls`).
                 // Library classes after keywords (disjoint); annotations are
                 // consumed earlier, and rules only run in code segments, so a
                 // built-in word inside a string or comment is never reached.
