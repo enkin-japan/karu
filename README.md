@@ -18,7 +18,9 @@ rules say they must.
   of the file is colored. Colors follow VS Code's Dark Modern and Light Modern
   themes. Embedded code is highlighted in its own language: `<script>` and
   `<style>` in HTML, fenced code in Markdown, JSX and TSX
-- Code folding, line numbers, VS Code-style indent rainbow
+- Code folding, line numbers, VS Code-style indent rainbow with indent guides
+- Names keep their colour where they are used (functions, types, variables,
+  constants, imported modules), and bracket pairs are coloured by nesting depth
 - One-key fold/unfold (⌥⌘[ / ⌥⌘]), fold/unfold all (⌘K ⌘0 / ⌘K ⌘J) — fold state
   persists across edits
 - Regex find & replace
