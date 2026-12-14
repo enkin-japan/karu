@@ -130,7 +130,7 @@
 > 括号 token 与其他 token 一样只在可见带内现算。Markdown、HTML、XML 宿主和 Bash 不着色。
 >
 > 变量色与外观设置（2026-12-14）：语法配色仍取自 VS Code Dark Modern / Light Modern，唯一的例外是浅色外观下的变量色
-> （变量、参数、键共用 `HighlightTheme.variableBlue`）：Light Modern 的 `#001080` 与黑色正文太近，改为 `#1F5FBF`（用户在四个候选里选定）。
+> （变量、参数、键共用 `HighlightTheme.variableBlue`）：Light Modern 的 `#001080` 与黑色正文太近，改为 `#1F5FBF`（用户在四个候选里选定）；类型色随之由 `#267F99` 加深为 `#17616F`，与变量蓝拉开。
 > 外观设置 `AppAppearance`（`app.appearance`：无键 = 跟随系统，`light` / `dark`）只写 `NSApp.appearance`，
 > 在 `applicationWillFinishLaunching` 应用，早于任何窗口；诊断入口强制的外观在其后赋值，仍然优先。
 > `KARU_SNAPSHOT_APPEARANCE=setting` 让自渲染快照保留该设置，用来核对它确实到达窗口。

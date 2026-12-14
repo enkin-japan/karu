@@ -35,7 +35,9 @@ public struct HighlightTheme {
         case .number:                 return (0xB5CEA8, 0x098658)
         case .comment:                return (0x6A9955, 0x008000)
         // `entity.name.type`, `support.type` (T17.0 found Karu's 0x4EC9B2 typo).
-        case .type:                   return (0x4EC9B0, 0x267F99)
+        // Light is deeper than Light Modern's `#267F99`, which sat too close
+        // to the light variable blue (`variableBlue`; user's request).
+        case .type:                   return (0x4EC9B0, 0x17616F)
         // Keys / member-style names (Markdown list markers, TOML keys, YAML
         // quoted keys) read as the variable blue, VS Code's `variable` colour.
         case .property:               return variableBlue

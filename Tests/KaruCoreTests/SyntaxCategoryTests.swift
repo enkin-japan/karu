@@ -54,7 +54,7 @@ struct SyntaxPaletteTests {
         .string: (0xCE9178, 0xA31515),
         .number: (0xB5CEA8, 0x098658),
         .comment: (0x6A9955, 0x008000),
-        .type: (0x4EC9B0, 0x267F99),
+        .type: (0x4EC9B0, 0x17616F),
         .property: (0x9CDCFE, 0x1F5FBF),
         .jsonKey: (0x9CDCFE, 0x0451A5),
         .cssProperty: (0x9CDCFE, 0xE50000),
