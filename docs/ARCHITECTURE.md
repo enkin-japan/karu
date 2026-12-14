@@ -134,6 +134,11 @@
 > 外观设置 `AppAppearance`（`app.appearance`：无键 = 跟随系统，`light` / `dark`）只写 `NSApp.appearance`，
 > 在 `applicationWillFinishLaunching` 应用，早于任何窗口；诊断入口强制的外观在其后赋值，仍然优先。
 > `KARU_SNAPSHOT_APPEARANCE=setting` 让自渲染快照保留该设置，用来核对它确实到达窗口。
+>
+> Python 按写法判类型（2026-12-14 收紧）：`unresolvedBySpelling` 只对本文件没有自己绑定的名字生效（只被导入的、
+> 或完全没有绑定的）。本文件以导入以外的方式绑定为变量的名字记在 `SymbolTable.boundVariables`
+> （只为 `DeclarationScan.tracksBindings` 的语言即 Python 填充），定义处取角色色，使用处一律变量色，调用形式也是。
+> 类名写法另要求不含下划线。该集合按名字记、不分作用域。
 
 ## 4. 模块划分
 

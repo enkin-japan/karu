@@ -855,6 +855,14 @@ public struct DeclarationScan: Sendable, Equatable {
         languageIdentifier == "go" || languageIdentifier == "csharp"
     }
 
+    /// Languages whose scan fills `SymbolTable.boundVariables` (Python: its
+    /// policy sets `IdentifierPolicy.unresolvedBySpelling`, which must not
+    /// colour a name the file binds itself by its spelling). Others skip
+    /// the per-name bookkeeping.
+    static func tracksBindings(_ languageIdentifier: String) -> Bool {
+        languageIdentifier == "python"
+    }
+
     /// The lexical profile of an embedding host — a language whose profile
     /// enters child languages (HTML, Markdown; T17.8c) — or nil. The host
     /// itself declares nothing; each embedded region of a child with a

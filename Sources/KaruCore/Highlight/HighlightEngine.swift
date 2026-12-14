@@ -1353,10 +1353,15 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
         let bareCheck = policy.bareFunctionNamesAreNotFunctions || shadowed != nil
         let spelling = policy.upperSnakeConstants || policy.unresolvedBySpelling
 
-        /// The spelling switches' kind for `word`, or nil.
+        /// The spelling switches' kind for `word`, or nil. The type spelling
+        /// applies only to a name the file does not bind as a variable
+        /// itself (`table.boundVariables`: bound only by imports, or not at
+        /// all); the all-caps constant spelling applies to every name.
         func spelt(_ word: String) -> TokenKind? {
             if policy.upperSnakeConstants, isUpperSnake(word) { return .constant }
-            if policy.unresolvedBySpelling, isSpeltLikeType(word) { return .type }
+            if policy.unresolvedBySpelling, isSpeltLikeType(word), table?.boundVariables.contains(word) != true {
+                return .type
+            }
             return nil
         }
 
@@ -1368,8 +1373,9 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
                 while nextRole < roles.count, roles[nextRole].range.location < absolute.location { nextRole += 1 }
                 if nextRole < roles.count, roles[nextRole].range == absolute {
                     var kind = roles[nextRole].kind
-                    // An all-caps / type-spelt binding keeps the colour it
-                    // has where used.
+                    // An all-caps binding keeps the colour it has where
+                    // used (a type-spelt one only if the file does not bind
+                    // it as a variable, see `spelt`).
                     if kind == .symbolVariable, spelling, let other = spelt(bandNS.substring(with: r)) { kind = other }
                     out.append((absolute, kind))
                     return
@@ -1413,7 +1419,10 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
                             kind = .constant
                         } else if spelling, let other = spelt(word) {
                             kind = other
-                        } else if policy.tableVariables, table.variables.contains(word) {
+                        } else if policy.tableVariables,
+                                  table.variables.contains(word) || table.boundVariables.contains(word) {
+                            // A bound name stays a variable in call form, also
+                            // when unlisted (`a, Fn = …`, a `with … as` target).
                             kind = .symbolVariable
                         }
                     }
@@ -1535,12 +1544,20 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
         return count >= 2 && letter
     }
 
-    /// An uppercase first letter and a lowercase letter somewhere (`Tool`,
-    /// `OrderedDict`, `HTTPServer`; not `T`, `MAX`, `_Private`).
+    /// PEP 8 CapWords: an uppercase first letter, a lowercase letter
+    /// somewhere and no underscore (`Tool`, `OrderedDict`, `HTTPServer`; not
+    /// `T`, `MAX`, `_Private`, `X_train`, `N_samples`). The identifier pass
+    /// applies it only to names the file does not bind as a variable itself
+    /// (`IdentifierPolicy.unresolvedBySpelling`).
     nonisolated static func isSpeltLikeType(_ word: String) -> Bool {
         let units = word.utf16
         guard let first = units.first, (65...90).contains(first) else { return false }
-        return units.contains { (97...122).contains($0) }
+        var lower = false
+        for u in units {
+            if u == 95 { return false }
+            if (97...122).contains(u) { lower = true }
+        }
+        return lower
     }
 
     /// H1, `IdentifierPolicy.typesBeforeCalls` / `.tableConstants`, over

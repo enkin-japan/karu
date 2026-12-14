@@ -86,8 +86,9 @@ public enum TokenKind: Hashable, Sendable, CaseIterable {
 ///    `roles[kind]` — also over an overridable rule token of the same range
 ///    (`HighlightEngine.overridableByRoles`: a parameter named like a
 ///    built-in, Python's `self` parameter). A role in the variable colour
-///    yields to `upperSnakeConstants` / `unresolvedBySpelling` (an all-caps
-///    binding is a constant at its declaration too).
+///    yields to `upperSnakeConstants` (an all-caps binding is a constant at
+///    its declaration too); `unresolvedBySpelling` never applies to a
+///    binding the file makes itself (see there).
 /// 2. **Member** (`membersSkipTable`): a name right after `.` is a function
 ///    when called, else a variable (a constant when all-caps and
 ///    `upperSnakeConstants`); never looked up in the table.
@@ -100,7 +101,9 @@ public enum TokenKind: Hashable, Sendable, CaseIterable {
 ///    shadowed there — the other categories then still apply. With
 ///    `typesBeforeCalls` a table type wins over a table function.
 ///    `upperSnakeConstants` and `unresolvedBySpelling` apply after the
-///    function, type and constant categories and before the variables.
+///    function, type and constant categories and before the variables. A
+///    name in `SymbolTable.boundVariables` (bound by the file as a variable
+///    other than by an import) is a variable, also in call form.
 /// 5. **Call form** (`callsAreFunctions`): `name(` is a function.
 /// 6. `otherIdentifiers`.
 ///
@@ -158,10 +161,18 @@ public struct IdentifierPolicy: Sendable {
     /// table has it as a function or type.
     public var upperSnakeConstants: Bool
     /// H1: a name the table does not have as a function, type or constant
-    /// that is spelt like a type — an uppercase first letter and a
-    /// lowercase letter somewhere (`Tool`, `OrderedDict`) — is `.type`
+    /// that is spelt like a type (`HighlightEngine.isSpeltLikeType`, PEP 8
+    /// CapWords: an uppercase first letter, a lowercase letter somewhere and
+    /// no underscore — `Tool`, `OrderedDict`, not `X_train`) is `.type`
     /// (Python: names imported from other files and builtins of other
-    /// libraries, classified by their spelling).
+    /// libraries, classified by their spelling). Spelling decides only for
+    /// names the file does not bind itself: a name bound only by imports
+    /// (`from helper import Tool`) or not at all. A name the file binds as a
+    /// variable in any other way (`SymbolTable.boundVariables`: an
+    /// assignment, parameter, loop target, …; filled for
+    /// `DeclarationScan.tracksBindings` languages) takes its role at the
+    /// declaration and the variable colour wherever it is used — so a class
+    /// made by assignment (`Point = namedtuple(…)`) is a variable.
     public var unresolvedBySpelling: Bool
     /// H1: names whose every declaration is a flagged `const` one
     /// (`WordIndex.SymbolTable.constants`) are `.constant` where used. The

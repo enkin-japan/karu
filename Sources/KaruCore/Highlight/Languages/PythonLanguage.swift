@@ -101,9 +101,11 @@ public enum PythonLanguage {
     /// attributes, `global` / `nonlocal`) the variable colour; a reference
     /// takes its declaration's colour from the table. Members are functions
     /// when called, else variables; all-caps names constants; a name the
-    /// file does not declare (imported from another file, a library class)
-    /// is classified by its spelling — a type when capitalised with a
-    /// lowercase letter, a function when called, else a variable. Imported
+    /// file does not bind itself (only imported from another file, or a
+    /// library class) is classified by its spelling — a type when
+    /// capitalised with a lowercase letter and no underscore, a function
+    /// when called, else a variable; a name the file binds as a variable
+    /// (assignment, parameter, …) is a variable wherever used. Imported
     /// module names — the first name of each `import` path, an `as` alias,
     /// the first name of a `from` path — are types, VS Code's namespace
     /// colour (the scan notes them as table types, see

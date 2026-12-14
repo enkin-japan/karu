@@ -160,6 +160,77 @@ struct ReferenceColourSwitchTests {
                                                    tokens: &tokens, roles: roles, table: nil, policy: policy)
         #expect(out.map(\.kind) == [.constant, .symbolFunction, .type])
     }
+
+    /// PEP 8 CapWords never contain an underscore: `X_train` is no type
+    /// spelling.
+    @Test func typeSpellingHasNoUnderscore() {
+        for word in ["Tool", "OrderedDict", "HTTPServer", "Ab"] {
+            #expect(HighlightEngine.isSpeltLikeType(word), "\(word)")
+        }
+        for word in ["T", "MAX", "_Private", "X_train", "N_samples", "Tool_", "tool", "HTTP"] {
+            #expect(!HighlightEngine.isSpeltLikeType(word), "\(word)")
+        }
+        var policy = none
+        policy.unresolvedBySpelling = true
+        let r = classify("X_train Tool", policy: policy)
+        #expect(kind(r, "X_train") == nil)
+        #expect(kind(r, "Tool") == .type)
+    }
+
+    /// Spelling decides the type colour only for names the file does not
+    /// bind itself: a name in `boundVariables` is a variable at its binding
+    /// (role path) and where used (table path), also in call form; the
+    /// all-caps constant spelling still applies to it.
+    @Test func boundVariablesAreNotTypeSpelt() {
+        let table = WordIndex.SymbolTable(variables: ["Sigma"], boundVariables: ["Sigma", "Model", "LIMIT"])
+        var policy = IdentifierPolicy(otherIdentifiers: .symbolVariable, callsAreFunctions: true)
+        policy.upperSnakeConstants = true
+        policy.unresolvedBySpelling = true
+        let r = classify("Sigma Model(1) Tool Other(2) LIMIT", policy: policy, table: table)
+        #expect(kind(r, "Sigma") == .symbolVariable)
+        #expect(kind(r, "Model") == .symbolVariable)                // bound, unlisted, call form
+        #expect(kind(r, "Tool") == .type)                           // not bound: spelling
+        #expect(kind(r, "Other") == .type)
+        #expect(kind(r, "LIMIT") == .constant)
+        // Role path: a variable role of a bound name keeps the variable colour.
+        let text = "Sigma = LIMIT"
+        let ns = text as NSString
+        var tokens: [(range: NSRange, kind: TokenKind)] = []
+        let roles: [(range: NSRange, kind: TokenKind)] = [(ns.range(of: "Sigma"), .symbolVariable)]
+        let out = HighlightEngine.identifierTokens(in: ns, range: NSRange(location: 0, length: ns.length),
+                                                   tokens: &tokens, roles: roles, table: table, policy: policy)
+        #expect(out.map(\.kind) == [.symbolVariable, .constant])
+    }
+
+    /// The scan fills `boundVariables` with names bound other than by an
+    /// import (Python only); import-only names stay out.
+    @Test func boundVariablesTable() {
+        let python = """
+            from helper import Tool, Both, make_tool
+            import numpy as np
+            import other as Alias
+            from data import X_train
+            Both = 1
+            Sigma = 2
+            a, Pair = 3, 4
+            class Account:
+                Field = 1
+            def fit(Param, *Rest):
+                global Shared
+                for I_x in Param:
+                    pass
+                with open(Param) as Handle:
+                    pass
+            """
+        let table = DeclarationScan.scan(text: python, languageIdentifier: "python").table
+        #expect(table.boundVariables == ["Both", "Sigma", "a", "Pair", "Field", "Param", "Rest", "Shared",
+                                         "I_x", "Handle"])
+        for language in ["javascript", "typescript", "go", "csharp", "java", "c", "swift", "rust"] {
+            let scan = DeclarationScan.scan(text: "let a = 1; var b = 2; int c = 3; func f(d int) {}",
+                                            languageIdentifier: language)
+            #expect(scan.table.boundVariables.isEmpty, "\(language)")
+        }
+    }
 }
 
 // MARK: - Declaration and use per language (engine)
@@ -311,6 +382,80 @@ struct ReferenceColourTests {
         expect(p, "{", in: "f\"{x", .interpolationDelimiter)
         expect(p, "x", in: "{x!r}", .symbolVariable)
         expect(p, "!r", in: "{x!r}", .interpolationDelimiter)
+    }
+
+    static let pythonBindings = """
+        import numpy as np
+        from collections import namedtuple
+        from helper import Tool, make_tool
+        from data import X_train as X_in, N_samples
+        from both import Mixed
+
+        class Account:
+            pass
+
+        Point = namedtuple("Point", ["x", "y"])
+        Mixed = Mixed()
+        LIMIT = 10
+
+        def fit(X_train, Y_pred, Model):
+            Sigma = np.cov(X_train)
+            Kp = Sigma.mean() + Y_pred.sum()
+            origin = Point(0, 0)
+            return Model(Kp), origin
+
+        def use(Item):
+            print(Item, Item.name, Tool(), make_tool(), X_in, N_samples, Mixed, LIMIT)
+
+        """
+
+    /// Spelling decides the type colour only for names the file does not
+    /// bind itself; a name bound by an assignment or parameter is a variable
+    /// at its declaration and wherever it is used.
+    @Test func pythonBoundNamesAreVariablesNotTypeSpelt() {
+        let p = Painter(Self.pythonBindings, language: "python")
+        // Parameters: the role in the `def` line, the variable colour in the body.
+        expect(p, "X_train", in: "def fit(X_train", .parameter)
+        expect(p, "Y_pred", in: "X_train, Y_pred, Model)", .parameter)
+        expect(p, "Model", in: "Y_pred, Model)", .parameter)
+        expect(p, "X_train", in: "np.cov(X_train)", .symbolVariable)
+        expect(p, "Y_pred", in: "Y_pred.sum()", .symbolVariable)
+        expect(p, "Model", in: "return Model(Kp)", .symbolVariable)       // call form stays a variable
+        expect(p, "Item", in: "def use(Item)", .parameter)
+        expect(p, "Item", in: "print(Item,", .symbolVariable)
+        expect(p, "Item", in: "Item.name", .symbolVariable)
+        // Plain locals at their assignment and use.
+        expect(p, "Sigma", in: "Sigma = np", .symbolVariable)
+        expect(p, "Sigma", in: "Sigma.mean()", .symbolVariable)
+        expect(p, "Kp", in: "Kp = Sigma", .symbolVariable)
+        expect(p, "Kp", in: "Model(Kp)", .symbolVariable)
+        expect(p, "origin", in: "origin = Point", .symbolVariable)
+        expect(p, "origin", in: "(Kp), origin", .symbolVariable)
+        // A class made by assignment is a variable (accepted cost).
+        expect(p, "Point", in: "Point = namedtuple", .symbolVariable)
+        expect(p, "Point", in: "Point(0, 0)", .symbolVariable)
+        // Import-only and table names keep their colours.
+        expect(p, "Tool", in: "import Tool, make_tool", .type)
+        expect(p, "Tool", in: "Tool(),", .type)
+        expect(p, "make_tool", in: "import Tool, make_tool", .symbolVariable)
+        expect(p, "make_tool", in: "make_tool(),", .symbolFunction)
+        expect(p, "Account", in: "class Account", .type)
+        expect(p, "np", in: "import numpy as np", .type)
+        expect(p, "np", in: "np.cov", .type)
+        expect(p, "namedtuple", in: "namedtuple(\"Point\"", .symbolFunction)
+        // An imported underscore name is no type spelling.
+        expect(p, "X_in", in: "as X_in", .symbolVariable)
+        expect(p, "X_in", in: ", X_in,", .symbolVariable)
+        expect(p, "N_samples", in: "X_in, N_samples", .symbolVariable)
+        expect(p, "N_samples", in: ", N_samples, Mixed", .symbolVariable)
+        // Imported and assigned: a variable everywhere.
+        expect(p, "Mixed", in: "import Mixed", .symbolVariable)
+        expect(p, "Mixed", in: "Mixed = Mixed()", .symbolVariable, 1)
+        expect(p, "Mixed", in: "Mixed = Mixed()", .symbolVariable, 2)
+        expect(p, "Mixed", in: "N_samples, Mixed, LIMIT", .symbolVariable)
+        // All-caps constants keep the constant colour at assignment and use.
+        expect(p, "LIMIT", in: "LIMIT = 10", .constant)
+        expect(p, "LIMIT", in: "Mixed, LIMIT)", .constant)
     }
 
     // MARK: C

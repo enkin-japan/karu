@@ -39,6 +39,14 @@ struct DeclarationBuilder: Sendable {
     /// `DeclarationScan.tracksConstants(languageIdentifier)`.
     private let tracksConstants: Bool
     private var constants = Set<String>()
+    /// Per name, only when `tracksBindings`: declared at least once as a
+    /// variable other than by an import (`.variable`,
+    /// `.functionScopedVariable`, `.parameter`, `.property`, `.global`,
+    /// `.nonlocal`). Such a name enters `SymbolTable.boundVariables`.
+    private var boundFlags: [Bool] = []
+    /// `DeclarationScan.tracksBindings(languageIdentifier)`.
+    private let tracksBindings: Bool
+    private var boundVariables = Set<String>()
     private(set) var encoded: [UInt8] = []
     private var lastLocation = 0
     /// Declarations encoded so far, and a seek point (`encoded` index,
@@ -90,6 +98,7 @@ struct DeclarationBuilder: Sendable {
         self.languageIdentifier = languageIdentifier
         self.scopeOnly = scopeOnly
         self.tracksConstants = !scopeOnly && DeclarationScan.tracksConstants(languageIdentifier)
+        self.tracksBindings = !scopeOnly && DeclarationScan.tracksBindings(languageIdentifier)
     }
 
     var scopeCount: Int { order.count }
@@ -141,6 +150,7 @@ struct DeclarationBuilder: Sendable {
         names.append(name)
         masks.append(0)
         if tracksConstants { constMasks.append(0) }
+        if tracksBindings { boundFlags.append(false) }
         return index
     }
 
@@ -180,6 +190,13 @@ struct DeclarationBuilder: Sendable {
         default: break
         }
         masks[Int(index)] |= bit
+        if tracksBindings {
+            switch kind {
+            case .variable, .functionScopedVariable, .parameter, .property, .global, .nonlocal:
+                boundFlags[Int(index)] = true
+            default: break
+            }
+        }
         if tracksConstants {
             if constant {
                 constMasks[Int(index)] |= 1
@@ -325,6 +342,7 @@ struct DeclarationBuilder: Sendable {
                 }
                 // Few names: no reservation (H1).
                 if tracksConstants, constMasks[i] == 1, masks[i] & 64 == 0 { constants.insert(names[i]) }
+                if tracksBindings, boundFlags[i] { boundVariables.insert(names[i]) }
                 if mask & 4 != 0 { variableCandidates.append(i) }
             case 2:
                 guard variableCursor < variableCandidates.count else {
@@ -354,9 +372,10 @@ struct DeclarationBuilder: Sendable {
         return phase >= 4
     }
 
-    /// Reserves the function and type sets at their sizes (functions: an
-    /// upper bound that still counts the few control words a call filter
-    /// drops, so this pass reads only the masks).
+    /// Reserves the function and type sets (and `boundVariables` when
+    /// tracked) at their sizes (functions: an upper bound that still counts
+    /// the few control words a call filter drops, so this pass reads only
+    /// the masks).
     private mutating func reserveCategories() {
         var functionCount = 0
         var typeCount = 0
@@ -366,6 +385,11 @@ struct DeclarationBuilder: Sendable {
         }
         functions.reserveCapacity(functionCount)
         types.reserveCapacity(typeCount)
+        if tracksBindings {
+            var boundCount = 0
+            for bound in boundFlags where bound { boundCount += 1 }
+            boundVariables.reserveCapacity(boundCount)
+        }
     }
 
     private mutating func appendOutlineVarint(_ value: Int) {
@@ -381,7 +405,7 @@ struct DeclarationBuilder: Sendable {
     /// products, nothing proportional to the names is computed here.
     func makeScan(documentLength: Int) -> DeclarationScan {
         let table = WordIndex.SymbolTable(functions: functions, types: types, variables: variables,
-                                          constants: constants)
+                                          constants: constants, boundVariables: boundVariables)
         // Exact-size copies: the streams grew by doubling and are held for
         // as long as the version is current.
         return DeclarationScan(languageIdentifier: languageIdentifier, table: table,

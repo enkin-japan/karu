@@ -155,15 +155,26 @@ public struct WordIndex: Sendable {
         /// Filled only for `DeclarationScan.tracksConstants` languages; a
         /// listed constant is in `variables` too.
         public let constants: Set<String>
+        /// Names the file binds as a variable other than by an import — at
+        /// least one declaration of kind `.variable`,
+        /// `.functionScopedVariable`, `.parameter`, `.property`, `.global` or
+        /// `.nonlocal`, listed or not (an assignment, parameter, loop or
+        /// `with` / `except` target, …). A name bound only by imports, or
+        /// not at all, is absent. The highlighter never classifies these by
+        /// type spelling (`IdentifierPolicy.unresolvedBySpelling`). Filled
+        /// only for `DeclarationScan.tracksBindings` languages (Python).
+        public let boundVariables: Set<String>
 
         public init(functions: Set<String> = [],
                     types: Set<String> = [],
                     variables: Set<String> = [],
-                    constants: Set<String> = []) {
+                    constants: Set<String> = [],
+                    boundVariables: Set<String> = []) {
             self.functions = functions
             self.types = types
             self.variables = variables
             self.constants = constants
+            self.boundVariables = boundVariables
         }
 
         /// The empty table (unsupported languages, or a released module).
@@ -175,6 +186,7 @@ public struct WordIndex: Sendable {
 
         public var isEmpty: Bool {
             functions.isEmpty && types.isEmpty && variables.isEmpty && constants.isEmpty
+                && boundVariables.isEmpty
         }
     }
 
