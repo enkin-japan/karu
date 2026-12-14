@@ -90,10 +90,11 @@ public struct HighlightTheme {
     /// Dark is Dark Modern's `variable` (`#9CDCFE`). Light is **not** Light
     /// Modern's `#001080`: that navy is too close to the black default text
     /// (operators, punctuation), so a variable could not be told from plain
-    /// text at a glance (user's report, 2026-12-14). A lighter slate blue
-    /// stays apart from the default text by lightness and from the keyword
-    /// (`#0000FF`) and constant (`#0070C1`) blues by saturation.
-    public static let variableBlue: (dark: UInt32, light: UInt32) = (0x9CDCFE, 0x4A6A8A)
+    /// text at a glance (user's report, 2026-12-14). The user chose a medium
+    /// blue among four candidates (medium blue, orange-brown, purple, slate):
+    /// the clearest against the default text, at the price of sitting close
+    /// to the constant blue (`#0070C1`).
+    public static let variableBlue: (dark: UInt32, light: UInt32) = (0x9CDCFE, 0x1F5FBF)
 
     /// Kinds drawn bold (`markup.heading` is `fontStyle: bold` in both
     /// themes). Temporary attributes cannot change the font, so the engine
