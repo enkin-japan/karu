@@ -68,9 +68,51 @@ struct IndentGuideGeometryTests {
         #expect(IndentRainbow.guideCount(above: 2, below: nil, offside: false) == 0)
     }
 
-    @Test func dotsAreSixtyPercentOpaque() {
+}
+
+// MARK: - Palette
+
+@Suite("IndentLevelPalette")
+@MainActor
+struct IndentLevelPaletteTests {
+    private func resolved(_ color: NSColor, _ name: NSAppearance.Name) -> (hex: UInt32, alpha: CGFloat) {
+        var out: NSColor?
+        NSAppearance(named: name)!.performAsCurrentDrawingAppearance { out = color.usingColorSpace(.sRGB) }
+        let c = out!
+        func byte(_ v: CGFloat) -> UInt32 { UInt32(max(0, min(255, (v * 255).rounded()))) }
+        return (byte(c.redComponent) << 16 | byte(c.greenComponent) << 8 | byte(c.blueComponent), c.alphaComponent)
+    }
+
+    /// Five colours per appearance, cycling; the dots are the same colours
+    /// at 60 % in both appearances.
+    @Test func levelColoursResolvePerAppearanceAndCycle() {
+        #expect(IndentRainbow.levelPalette.count == IndentRainbow.colorCount)
+        for level in 0..<12 {
+            let pair = IndentRainbow.levelPalette[level % 5]
+            #expect(resolved(IndentRainbow.levelColor(forLevel: level), .darkAqua).hex == pair.dark, "dark \(level)")
+            #expect(resolved(IndentRainbow.levelColor(forLevel: level), .aqua).hex == pair.light, "light \(level)")
+            let dot = resolved(IndentRainbow.dotColor(forLevel: level), .aqua)
+            #expect(dot.hex == pair.light && abs(dot.alpha - 0.60) < 0.001, "dot \(level)")
+            #expect(resolved(IndentRainbow.dotColor(forLevel: level), .darkAqua).hex == pair.dark)
+        }
         #expect(IndentRainbow.dotAlpha == 0.60)
-        #expect(abs(IndentRainbow.dotColor(forLevel: 0).alphaComponent - 0.60) < 0.001)
+    }
+
+    /// The light values are readable as text on white (the bracket pair
+    /// colours use them): WCAG contrast of at least 4.5.
+    @Test func lightColoursReachTextContrastOnWhite() {
+        func luminance(_ hex: UInt32) -> Double {
+            func channel(_ v: UInt32) -> Double {
+                let c = Double(v) / 255
+                return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * channel((hex >> 16) & 0xFF) + 0.7152 * channel((hex >> 8) & 0xFF) + 0.0722 * channel(hex & 0xFF)
+        }
+        for pair in IndentRainbow.levelPalette {
+            #expect(1.05 / (luminance(pair.light) + 0.05) >= 4.5, "light \(String(pair.light, radix: 16))")
+            // Dark values on the Dark Modern page (#1F1F1F).
+            #expect((luminance(pair.dark) + 0.05) / (luminance(0x1F1F1F) + 0.05) >= 4.5, "dark \(String(pair.dark, radix: 16))")
+        }
     }
 }
 

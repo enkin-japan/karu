@@ -126,7 +126,7 @@ public enum IndentRainbow {
     /// together — a larger, paler dot reads at a glance without competing with
     /// the text (small+dense was tiring, large+saturated was overpowering).
     public static func dotColor(forLevel level: Int) -> NSColor {
-        baseColor(forLevel: level).withAlphaComponent(dotAlpha)
+        dotColors[((level % colorCount) + colorCount) % colorCount]
     }
 
     /// Opacity of the level-coloured indent dots (40 % until H2, 2026-12-14:
@@ -208,19 +208,45 @@ public enum IndentRainbow {
     /// consecutive indent levels reads clearly at a glance.
     private static let separatorAlpha: CGFloat = 0.32
 
-    /// The underlying hue for `level`, cycling through a high-discrimination
-    /// 5-colour ramp (yellow -> green -> cyan -> blue -> purple, in the style
-    /// of VS Code's indent-rainbow) so adjacent levels never look alike.
-    private static func baseColor(forLevel level: Int) -> NSColor {
-        let palette: [NSColor] = [
-            .systemYellow,
-            .systemGreen,
-            .systemTeal,
-            .systemBlue,
-            .systemPurple,
-        ]
-        return palette[((level % colorCount) + colorCount) % colorCount]
+    /// The level palette as sRGB hex, yellow → green → teal → blue → purple
+    /// (the order of VS Code's indent-rainbow), one value per appearance.
+    /// Dark: the system colours' dark variants, as before. Light: deeper
+    /// values of the same hues (H2, 2026-12-14) — the system colours' light
+    /// variants are too pale on a white page (yellow under 2:1), both for
+    /// the dots and as text for the bracket pair colours, which share this
+    /// palette (each is at least 4.5:1 on white).
+    public static let levelPalette: [(dark: UInt32, light: UInt32)] = [
+        (0xFFD60A, 0x9A6700),
+        (0x30D158, 0x1A7F37),
+        (0x40C8E0, 0x0E7C86),
+        (0x0A84FF, 0x0431FA),
+        (0xBF5AF2, 0x8250DF),
+    ]
+
+    /// The palette as dynamic colours at `alpha` (the alpha is part of the
+    /// dynamic colour: `withAlphaComponent` on one would resolve it once,
+    /// under whatever appearance is current at the call).
+    private static func dynamicLevelColors(alpha: CGFloat) -> [NSColor] {
+        levelPalette.map { pair in
+            NSColor(name: nil) { appearance in
+                let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? pair.dark : pair.light
+                return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                               blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+            }
+        }
     }
+
+    private static let levelColors = dynamicLevelColors(alpha: 1)
+    private static let dotColors = dynamicLevelColors(alpha: dotAlpha)
+
+    /// The opaque colour of `level` in the 5-colour cycle, resolved per
+    /// appearance: the indent dots use it faded (`dotColor(forLevel:)`), the
+    /// bracket pair colours as it is.
+    public static func levelColor(forLevel level: Int) -> NSColor {
+        levelColors[((level % colorCount) + colorCount) % colorCount]
+    }
+
+    private static func baseColor(forLevel level: Int) -> NSColor { levelColor(forLevel: level) }
 
     /// Fill colour for `level`, cycling through a rainbow of system colours at
     /// a low alpha so it stays legible (but not overwhelming) in both light
