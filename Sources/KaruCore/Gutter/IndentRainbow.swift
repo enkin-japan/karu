@@ -208,19 +208,23 @@ public enum IndentRainbow {
     /// consecutive indent levels reads clearly at a glance.
     private static let separatorAlpha: CGFloat = 0.32
 
-    /// The level palette as sRGB hex, yellow → green → teal → blue → purple
-    /// (the order of VS Code's indent-rainbow), one value per appearance.
-    /// Dark: the system colours' dark variants, as before. Light: deeper
-    /// values of the same hues (H2, 2026-12-14) — the system colours' light
-    /// variants are too pale on a white page (yellow under 2:1), both for
-    /// the dots and as text for the bracket pair colours, which share this
-    /// palette (each is at least 4.5:1 on white).
+    /// The level palette as sRGB hex, one value per appearance: yellow →
+    /// purple → green → pink → blue. The order is chosen so that **adjacent
+    /// levels differ at a glance** (user, 2026-12-14: with the former yellow →
+    /// green → teal → blue → purple run one had to count cells) — every
+    /// neighbour pair, the wrap from blue back to yellow included, sits far
+    /// apart in hue and alternates warm / cool.
+    /// Dark: system-colour-like values. Light: deeper values of the same
+    /// hues — the system colours' light variants are too pale on a white
+    /// page (yellow under 2:1), both for the dots and as text for the
+    /// bracket pair colours, which share this palette (each is at least
+    /// 4.5:1 on its page). No red: the excess closing bracket is red.
     public static let levelPalette: [(dark: UInt32, light: UInt32)] = [
-        (0xFFD60A, 0x9A6700),
-        (0x30D158, 0x1A7F37),
-        (0x40C8E0, 0x0E7C86),
-        (0x0A84FF, 0x0431FA),
-        (0xBF5AF2, 0x8250DF),
+        (0xFFD60A, 0x9A6700),   // yellow
+        (0xBF5AF2, 0x8250DF),   // purple
+        (0x30D158, 0x1A7F37),   // green
+        (0xFF7AB2, 0xBF3989),   // pink
+        (0x0A84FF, 0x0969DA),   // blue
     ]
 
     /// The palette as dynamic colours at `alpha` (the alpha is part of the
