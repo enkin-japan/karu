@@ -9,8 +9,8 @@
 
 ## 引用着色、缩进参考线与括号配对色（2026-12-14）
 
-状态：🔄 H1–H3 已提交并装本机（[REFERENCE-COLOURS-AND-BRACKETS-PLAN.md](REFERENCE-COLOURS-AND-BRACKETS-PLAN.md)），
-仍是 0.15.0 / 29 的本地构建，未升版本、未推送、未发布。待用户实机试用；参考线在真机滚动时是否断线尚未验证。
+状态：✅ H1–H3 全部完成（[REFERENCE-COLOURS-AND-BRACKETS-PLAN.md](REFERENCE-COLOURS-AND-BRACKETS-PLAN.md)），
+2026-12-14 随 v0.16.0 / 30 发布（用户原话：「推送并发布」）。参考线在真机滚动时是否断线仍未验证，发布前已两次向用户说明。
 
 - **起因（用户 2026-12-14）：**类和函数在使用处、导入处没有颜色，一般变量在定义和使用处都没有；缩进颜色辨识度不够，
   并要求每段缩进前画浅色分隔线；括号、引号缺少高亮，括号要按配对着色。
@@ -38,6 +38,26 @@
   4. ✅ 合并后验收（main，`3fcd6d2` 加文档）：`scripts/test.sh` 2097 tests / 247 suites 通过（55.7 s）；
      `scripts/visual-smoke.sh` VISUAL SMOKE OK；内存基准空文档 20.2 MB、1 MB JSON 23.4 MB、10 MB Python 45.2 MB、
      1000 行 py 22.8 MB、ts 22.8 MB，全部 PASS，与 12-02 发版预检（20.2 / 23.4 / 45.1 / 22.8 / 22.9）相同。
+  5. ✅ v0.16.0 发布（2026-12-14，主会话，按 `RELEASE.md` 阶段二）。
+     - **版本。**`scripts/bundle-macos.sh` 0.15.0 / 29 → 0.16.0 / 30，提交 `a0262eb`，标签 `v0.16.0` 指向它。工具链清单评估后不更新。
+     - **CI。**`faf7ad6` 的第一次运行失败：2097 项里 4 处断言，全在运行功能的进程停止测试
+       （`RunProcessTests.startWhileRunningIsRejected` 等 60 秒超时，随后 `RunSessionTests` 三项因进程计数未归零连带失败），
+       整轮 328 秒，比以往约 250 秒慢。本次改动没有碰运行模块；本机把这两组连跑三遍通过；重跑（第 2 次）通过：
+       macOS 26.7.3，2097 tests / 247 suites，221 秒。判定为 runner 负载下的计时超时，没有改代码。
+       发布提交 `a0262eb` 的 CI 一次通过：macOS 26.7.3，2097 tests / 247 suites，242 秒。
+     - **预检。**`scripts/preflight.sh` 在干净的 `a0262eb` 上通过：2097 tests / 247 suites（60.6 s）；VISUAL SMOKE OK；
+       内存基准空文档 19.8 MB、1 MB JSON 23.1 MB、10 MB Python 44.1 MB、1000 行 py 22.6 MB、ts 22.8 MB，全部 PASS。
+     - **签名与公证。**临时副本签名探测通过；`release-macos.sh --check` 通过；公证请求 `6415822f-389b-49d5-84a8-5001a4d6aefc` Accepted，
+       已装订，Gatekeeper 为 `Notarized Developer ID`。
+     - **产物核对。**app 为 0.16.0 / 30，包标识未变，`codesign --verify --deep --strict` 通过，包内没有密钥类文件。
+       `Karu.zip` 5,336,115 字节，SHA-256 `6a67d8df…8b7e57b6`；`Karu.dmg` SHA-256 `7dad5123…41cb054b`。
+       appcast 的版本、build、下载地址（`…/download/v0.16.0/Karu.zip`）、长度与 ZIP 一致，EdDSA 签名校验通过，篡改后的签名被拒绝。
+     - **上线。**推送 `main` 与标签，GitHub 发布“Karu v0.16.0”挂 `Karu.dmg`、`Karu.zip`、`appcast.xml`，为 Latest。
+       发布说明三语（`build/release-notes-v0.16.0.md`，不入库）；润色工具两个模型都不可用（`polish.sh` 退出码 1），用的是 main 的原稿。
+     - **线上核对。**`releases/latest/download/appcast.xml` 与本地逐字节一致，解析为 0.16.0 / 30；线上 ZIP 与 DMG 的 SHA-256 与本地相同；线上 ZIP 的签名校验通过。
+     - **装本机。**请 Karu 正常退出后替换 `/Applications/Karu.app` 并重新打开，运行路径为 `/Applications/Karu.app/Contents/MacOS/Karu`，版本 0.16.0 / 30。
+     - **未做。**没有从 v0.15.0 走一次真实的应用内更新；macOS 13–15 没有测试；参考线的真机滚动验证没有做；
+       两个临时工作树已按用户要求移到卷的废纸篓（废纸篓目录不可列出，未能目检）。
 - **过程中的偏差：**
   - 方案原定 H1 → H2 → H3 串行，实际 H1、H3 各在独立工作树并行，H2 由 main 在主工作区做；合并无冲突。
   - H3 的深度记录方式在动工前改过一次（区间净值 → 随检查点存深度），原因见方案 H3。
