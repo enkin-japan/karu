@@ -84,7 +84,7 @@ struct IndentLevelPaletteTests {
     }
 
     /// Five colours per appearance, cycling; the dots are the same colours
-    /// at 60 % in both appearances.
+    /// at 40 % in both appearances.
     @Test func levelColoursResolvePerAppearanceAndCycle() {
         #expect(IndentRainbow.levelPalette.count == IndentRainbow.colorCount)
         for level in 0..<12 {
@@ -92,10 +92,10 @@ struct IndentLevelPaletteTests {
             #expect(resolved(IndentRainbow.levelColor(forLevel: level), .darkAqua).hex == pair.dark, "dark \(level)")
             #expect(resolved(IndentRainbow.levelColor(forLevel: level), .aqua).hex == pair.light, "light \(level)")
             let dot = resolved(IndentRainbow.dotColor(forLevel: level), .aqua)
-            #expect(dot.hex == pair.light && abs(dot.alpha - 0.60) < 0.001, "dot \(level)")
+            #expect(dot.hex == pair.light && abs(dot.alpha - 0.40) < 0.001, "dot \(level)")
             #expect(resolved(IndentRainbow.dotColor(forLevel: level), .darkAqua).hex == pair.dark)
         }
-        #expect(IndentRainbow.dotAlpha == 0.60)
+        #expect(IndentRainbow.dotAlpha == 0.40)
     }
 
     /// The light values are readable as text on white (the bracket pair

@@ -129,9 +129,11 @@ public enum IndentRainbow {
         dotColors[((level % colorCount) + colorCount) % colorCount]
     }
 
-    /// Opacity of the level-coloured indent dots (40 % until H2, 2026-12-14:
-    /// the user found the dots too pale).
-    public static let dotAlpha: CGFloat = 0.60
+    /// Opacity of the level-coloured indent dots: the user's calibration of
+    /// T15.12. (60 % was tried on 2026-12-14 and taken back the same day:
+    /// the complaint had been the hues of neighbouring levels, not the
+    /// opacity.)
+    public static let dotAlpha: CGFloat = 0.40
 
     // MARK: - Indent guides (H2)
 
@@ -209,7 +211,7 @@ public enum IndentRainbow {
     private static let separatorAlpha: CGFloat = 0.32
 
     /// The level palette as sRGB hex, one value per appearance: yellow →
-    /// purple → green → pink → blue. The order is chosen so that **adjacent
+    /// purple → green → red → blue. The order is chosen so that **adjacent
     /// levels differ at a glance** (user, 2026-12-14: with the former yellow →
     /// green → teal → blue → purple run one had to count cells) — every
     /// neighbour pair, the wrap from blue back to yellow included, sits far
@@ -218,12 +220,14 @@ public enum IndentRainbow {
     /// hues — the system colours' light variants are too pale on a white
     /// page (yellow under 2:1), both for the dots and as text for the
     /// bracket pair colours, which share this palette (each is at least
-    /// 4.5:1 on its page). No red: the excess closing bracket is red.
+    /// 4.5:1 on its page). The fourth colour was pink at first; the user
+    /// found it too close to the control-keyword colour in the dark
+    /// appearance.
     public static let levelPalette: [(dark: UInt32, light: UInt32)] = [
         (0xFFD60A, 0x9A6700),   // yellow
         (0xBF5AF2, 0x8250DF),   // purple
         (0x30D158, 0x1A7F37),   // green
-        (0xFF7AB2, 0xBF3989),   // pink
+        (0xFF6961, 0xCF222E),   // red (interim: the user is choosing among candidates)
         (0x0A84FF, 0x0969DA),   // blue
     ]
 
