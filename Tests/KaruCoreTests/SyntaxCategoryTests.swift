@@ -55,13 +55,13 @@ struct SyntaxPaletteTests {
         .number: (0xB5CEA8, 0x098658),
         .comment: (0x6A9955, 0x008000),
         .type: (0x4EC9B0, 0x267F99),
-        .property: (0x9CDCFE, 0x001080),
+        .property: (0x9CDCFE, 0x4A6A8A),
         .jsonKey: (0x9CDCFE, 0x0451A5),
         .cssProperty: (0x9CDCFE, 0xE50000),
         .punctuation: (0xD4D4D4, 0x000000),
         .symbolFunction: (0xDCDCAA, 0x795E26),
-        .symbolVariable: (0x9CDCFE, 0x001080),
-        .parameter: (0x9CDCFE, 0x001080),
+        .symbolVariable: (0x9CDCFE, 0x4A6A8A),
+        .parameter: (0x9CDCFE, 0x4A6A8A),
         .constant: (0x4FC1FF, 0x0070C1),
         .escape: (0xD7BA7D, 0xEE0000),
         .regex: (0xD16969, 0x811F3F),
@@ -122,7 +122,7 @@ struct SyntaxPaletteTests {
         for kind in [TokenKind.jsonKey, .cssProperty, .property] {
             #expect(HighlightTheme.hex(for: kind)?.dark == 0x9CDCFE, "\(kind)")
         }
-        #expect(HighlightTheme.hex(for: .property)?.light == 0x001080)
+        #expect(HighlightTheme.hex(for: .property)?.light == 0x4A6A8A)
 
         // Which kind each language gives these names.
         #expect(kinds("json", #"{"name": "x"}"#, of: #""name""#) == [.jsonKey])
@@ -147,7 +147,7 @@ struct SyntaxPaletteTests {
         }
         #expect(hex(.jsonKey, .aqua) == 0x0451A5)
         #expect(hex(.cssProperty, .aqua) == 0xE50000)
-        #expect(hex(.property, .aqua) == 0x001080)
+        #expect(hex(.property, .aqua) == 0x4A6A8A)
         for kind in [TokenKind.jsonKey, .cssProperty, .property] {
             #expect(hex(kind, .darkAqua) == 0x9CDCFE, "\(kind) dark")
         }

@@ -38,7 +38,7 @@ public struct HighlightTheme {
         case .type:                   return (0x4EC9B0, 0x267F99)
         // Keys / member-style names (Markdown list markers, TOML keys, YAML
         // quoted keys) read as the variable blue, VS Code's `variable` colour.
-        case .property:               return (0x9CDCFE, 0x001080)
+        case .property:               return variableBlue
         // `support.type.property-name.json` / `.css` (T17.15d): the variable
         // blue in Dark Modern (`dark_vs`: `support.type.property-name`), two
         // colours of their own in Light Modern (`light_vs`: `#e50000`, and
@@ -49,8 +49,8 @@ public struct HighlightTheme {
         // `entity.name.function`.
         case .symbolFunction:         return (0xDCDCAA, 0x795E26)
         // `variable`; parameters share it (`variable.parameter`).
-        case .symbolVariable:         return (0x9CDCFE, 0x001080)
-        case .parameter:              return (0x9CDCFE, 0x001080)
+        case .symbolVariable:         return variableBlue
+        case .parameter:              return variableBlue
         // `variable.other.constant`, `variable.other.enummember`.
         case .constant:               return (0x4FC1FF, 0x0070C1)
         // `constant.character.escape`.
@@ -84,6 +84,16 @@ public struct HighlightTheme {
         case .plain:                  return nil
         }
     }
+
+    /// The variable colour, shared by variables, parameters and keys.
+    ///
+    /// Dark is Dark Modern's `variable` (`#9CDCFE`). Light is **not** Light
+    /// Modern's `#001080`: that navy is too close to the black default text
+    /// (operators, punctuation), so a variable could not be told from plain
+    /// text at a glance (user's report, 2026-12-14). A lighter slate blue
+    /// stays apart from the default text by lightness and from the keyword
+    /// (`#0000FF`) and constant (`#0070C1`) blues by saturation.
+    public static let variableBlue: (dark: UInt32, light: UInt32) = (0x9CDCFE, 0x4A6A8A)
 
     /// Kinds drawn bold (`markup.heading` is `fontStyle: bold` in both
     /// themes). Temporary attributes cannot change the font, so the engine
