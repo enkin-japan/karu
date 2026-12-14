@@ -576,6 +576,9 @@ public final class EditorTextView: NSTextView {
             log("dirty=\(rect) boundsY=\(boundsY) lazy=\(charRange) forced=\(fChars) equal=\(NSEqualRanges(charRange, fChars))")
         }
 
+        drawIndentGuides(from: charRange.location, to: endChar, ns: ns,
+                         layoutManager: layoutManager, container: container)
+
         // Level-coloured indent dots — the rainbow's final form (T15.10, user
         // decision after four rounds against background fills). An area fill
         // spans the whole line fragment, including the leading rows *between*
@@ -605,8 +608,13 @@ public final class EditorTextView: NSTextView {
                 loc = next
                 continue
             }
-            let lineString = ns.substring(with: lineRange)
-            for block in IndentRainbow.blocks(forLine: lineString, indentWidth: width) {
+            // Only the leading whitespace is read (a 10 MB single-line file
+            // would otherwise be copied on every draw pass).
+            let leading = ns.substring(with: NSRange(
+                location: lineRange.location,
+                length: min(IndentRainbow.leadingWhitespace(in: ns, lineRange: lineRange).length,
+                            Self.indentScanLimit)))
+            for block in IndentRainbow.blocks(forLine: leading, indentWidth: width) {
                 IndentRainbow.dotColor(forLevel: block.level).setFill()
                 for column in block.columnRange {
                     let charRange = NSRange(location: loc + column, length: 1)
@@ -629,6 +637,160 @@ public final class EditorTextView: NSTextView {
             if next <= loc { break } // guard against zero-length final line
             loc = next
         }
+    }
+
+    /// Leading whitespace read per line for the dots and the guides: deeper
+    /// indentation than this is not decorated.
+    static let indentScanLimit = 512
+
+    /// Lines searched on either side of a blank line for the content lines
+    /// that decide its guides (`IndentRainbow.guideCount`).
+    static let indentGuideNeighbourLimit = 200
+
+    /// Horizontal offsets of the indent guides of the line at `lineRange`
+    /// from the left edge of the first column, or nil for a blank line.
+    /// Arithmetic only (space advance and the paragraph style's tab stops):
+    /// no layout query, so it is safe for lines outside the laid-out area.
+    func indentGuideOffsets(ofLine lineRange: NSRange, in ns: NSString) -> [CGFloat]? {
+        let lead = IndentRainbow.leadingWhitespace(in: ns, lineRange: lineRange)
+        if lead.isBlank { return nil }
+        guard lead.length > 0, let font else { return [] }
+        let leading = ns.substring(with: NSRange(location: lineRange.location,
+                                                 length: min(lead.length, Self.indentScanLimit)))
+        let style = defaultParagraphStyle ?? NSParagraphStyle.default
+        let stops = style.tabStops.map(\.location)
+        let interval = style.defaultTabInterval > 0 ? style.defaultTabInterval : 28
+        return IndentRainbow.guideOffsets(
+            leading: leading, indentWidth: effectiveIndentWidth,
+            spaceAdvance: (" " as NSString).size(withAttributes: [.font: font]).width,
+            nextTabStop: { x in
+                stops.first(where: { $0 > x + 0.001 }) ?? (floor(x / interval + 0.001) + 1) * interval
+            })
+    }
+
+    /// Draws the indent guides (H2, docs/REFERENCE-COLOURS-AND-BRACKETS-PLAN.md):
+    /// a one-point neutral vertical line at the left edge of each indent
+    /// level of every line in `start..<endChar` (whole lines), VS Code style.
+    /// A blank line takes its guides from the content lines around it
+    /// (`IndentRainbow.guideCount`), so a guide runs through the blank lines
+    /// of a block.
+    ///
+    /// Storage-free and viewport-only like the dots. A guide that continues
+    /// over consecutive lines is filled as **one** rectangle, so there is no
+    /// seam between rows inside a draw pass, and it spans whole line
+    /// fragments (the folded-header bar's geometry). Horizontal positions are
+    /// arithmetic; the only layout queries are the lines' fragment rects, in
+    /// the `withoutAdditionalLayout` form (`viewWillDraw` has laid the area
+    /// out).
+    private func drawIndentGuides(from start: Int, to endChar: Int, ns: NSString,
+                                  layoutManager: NSLayoutManager, container: NSTextContainer) {
+        guard ns.length > 0, start < endChar else { return }
+        let origin = textContainerOrigin
+        let left = origin.x + container.lineFragmentPadding
+        let offside = IndentRainbow.offsideLanguages.contains(languageIdentifier.lowercased())
+        IndentRainbow.guideColor.setFill()
+
+        // Guides still open at the previous line: x and the y they start at.
+        var runs: [(x: CGFloat, top: CGFloat)] = []
+        var bottom: CGFloat = 0
+        func close(from index: Int) {
+            guard index < runs.count else { return }
+            for run in runs[index...] where bottom > run.top {
+                let rect = NSRect(x: run.x, y: run.top, width: 1, height: bottom - run.top)
+                backingAlignedRect(rect, options: [.alignMinXNearest, .alignWidthNearest,
+                                                   .alignMinYNearest, .alignMaxYNearest]).fill()
+            }
+            runs.removeSubrange(index...)
+        }
+
+        // Nearest content lines around the current position, for blank lines.
+        var above: [CGFloat]?
+        var aboveKnown = false
+        var below: [CGFloat]?
+        var belowValidBefore = -1   // `below` describes the first content line at or after this offset
+        func contentAbove(_ loc: Int) -> [CGFloat]? {
+            var at = loc
+            for _ in 0..<Self.indentGuideNeighbourLimit where at > 0 {
+                let range = ns.lineRange(for: NSRange(location: at - 1, length: 0))
+                if let offsets = indentGuideOffsets(ofLine: range, in: ns) { return offsets }
+                at = range.location
+            }
+            return nil
+        }
+        func contentBelow(_ loc: Int) -> (offsets: [CGFloat]?, at: Int) {
+            var at = loc
+            for _ in 0..<Self.indentGuideNeighbourLimit where at < ns.length {
+                let range = ns.lineRange(for: NSRange(location: at, length: 0))
+                if let offsets = indentGuideOffsets(ofLine: range, in: ns) { return (offsets, range.location) }
+                let next = NSMaxRange(range)
+                if next <= at { break }
+                at = next
+            }
+            return (nil, at)
+        }
+
+        var loc = ns.lineRange(for: NSRange(location: min(start, ns.length - 1), length: 0)).location
+        while loc < endChar {
+            let lineRange = ns.lineRange(for: NSRange(location: loc, length: 0))
+            let next = NSMaxRange(lineRange)
+            defer { loc = next }
+            if next <= loc { break }
+
+            var offsets: [CGFloat]
+            if let own = indentGuideOffsets(ofLine: lineRange, in: ns) {
+                offsets = own
+                above = own
+                aboveKnown = true
+            } else {
+                if !aboveKnown {
+                    above = contentAbove(loc)
+                    aboveKnown = true
+                }
+                if loc >= belowValidBefore {
+                    let found = contentBelow(next)
+                    below = found.offsets
+                    belowValidBefore = found.at
+                }
+                let count = IndentRainbow.guideCount(above: above?.count, below: below?.count, offside: offside)
+                let source = (above?.count ?? 0) >= count ? above : below
+                offsets = Array((source ?? []).prefix(count))
+            }
+
+            // Folded-away lines are zero-height fragments: no guide, and the
+            // guides above them end there.
+            if let foldProvider, let lineIndex,
+               foldProvider.isLineHidden(lineIndex.lineNumber(forOffset: loc)) {
+                close(from: 0)
+                continue
+            }
+
+            let firstGlyph = layoutManager.glyphIndexForCharacter(at: lineRange.location)
+            let lastGlyph = layoutManager.glyphIndexForCharacter(at: max(lineRange.location, next - 1))
+            let firstRect = layoutManager.lineFragmentRect(forGlyphAt: firstGlyph, effectiveRange: nil,
+                                                           withoutAdditionalLayout: true)
+            let lastRect = lastGlyph == firstGlyph ? firstRect
+                : layoutManager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil,
+                                                 withoutAdditionalLayout: true)
+            let top = firstRect.minY + origin.y
+            let lineBottom = lastRect.maxY + origin.y
+            guard lineBottom > top else {
+                close(from: 0)
+                continue
+            }
+
+            // Keep the guides that continue at the same x from the row right
+            // above; end the others and open the new ones.
+            var keep = 0
+            if abs(top - bottom) < 0.5 {
+                while keep < min(runs.count, offsets.count), abs(runs[keep].x - (left + offsets[keep])) < 0.01 {
+                    keep += 1
+                }
+            }
+            close(from: keep)
+            for offset in offsets[keep...] { runs.append((left + offset, top)) }
+            bottom = lineBottom
+        }
+        close(from: 0)
     }
 
     /// Paints a faint accent-coloured bar across every currently-folded header

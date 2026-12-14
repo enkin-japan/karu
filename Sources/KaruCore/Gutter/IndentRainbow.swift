@@ -126,7 +126,78 @@ public enum IndentRainbow {
     /// together — a larger, paler dot reads at a glance without competing with
     /// the text (small+dense was tiring, large+saturated was overpowering).
     public static func dotColor(forLevel level: Int) -> NSColor {
-        baseColor(forLevel: level).withAlphaComponent(0.40)
+        baseColor(forLevel: level).withAlphaComponent(dotAlpha)
+    }
+
+    /// Opacity of the level-coloured indent dots (40 % until H2, 2026-12-14:
+    /// the user found the dots too pale).
+    public static let dotAlpha: CGFloat = 0.60
+
+    // MARK: - Indent guides (H2)
+
+    /// Languages whose blocks end by dedent alone (VS Code's `offSide`): a
+    /// blank line before a shallower line belongs to no block there.
+    public static let offsideLanguages: Set<String> = ["python", "yaml"]
+
+    /// Colour of the indent guides: VS Code's `editorIndentGuide.background1`
+    /// (Dark Modern `#404040`, Light Modern `#D3D3D3`). Neutral on purpose —
+    /// the level colours stay in the dots.
+    public static let guideColor = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0x40 / 255.0, green: 0x40 / 255.0, blue: 0x40 / 255.0, alpha: 1)
+            : NSColor(srgbRed: 0xD3 / 255.0, green: 0xD3 / 255.0, blue: 0xD3 / 255.0, alpha: 1)
+    }
+
+    /// Length (UTF-16 units) of the run of spaces and tabs at the start of
+    /// `range` in `text`, and whether nothing but a line break follows it
+    /// (a blank line). Reads only the run itself, so a very long line costs
+    /// no more than its indentation.
+    public static func leadingWhitespace(in text: NSString, lineRange range: NSRange) -> (length: Int, isBlank: Bool) {
+        let end = NSMaxRange(range)
+        var i = range.location
+        while i < end {
+            let c = text.character(at: i)
+            if c != 0x20 && c != 0x09 { break }
+            i += 1
+        }
+        let isBlank = i == end || text.character(at: i) == 0x0A || text.character(at: i) == 0x0D
+        return (i - range.location, isBlank)
+    }
+
+    /// Horizontal offsets of a line's indent guides, measured from the left
+    /// edge of its first column: one guide at the start of each indent block
+    /// of `leading` (the line's leading whitespace; see `blocks`). A space
+    /// advances by `spaceAdvance`, a tab to `nextTabStop(x)`.
+    public static func guideOffsets(leading: String, indentWidth: Int, spaceAdvance: CGFloat,
+                                    nextTabStop: (CGFloat) -> CGFloat) -> [CGFloat] {
+        let blocks = blocks(forLine: leading, indentWidth: indentWidth)
+        guard !blocks.isEmpty else { return [] }
+        let ns = leading as NSString
+        var offsets: [CGFloat] = []
+        offsets.reserveCapacity(blocks.count)
+        var x: CGFloat = 0
+        var column = 0
+        for block in blocks {
+            while column < block.columnRange.lowerBound {
+                x = ns.character(at: column) == 0x09 ? nextTabStop(x) : x + spaceAdvance
+                column += 1
+            }
+            offsets.append(x)
+        }
+        return offsets
+    }
+
+    /// Number of guides on a blank line between a content line with `above`
+    /// guides and one with `below` (VS Code's rule): a blank line right
+    /// after a block opener continues into the block, one before a
+    /// shallower line stays in the block that is ending — unless the
+    /// language is `offside`, where the block ended with its last content
+    /// line. No guides without a content line on both sides.
+    public static func guideCount(above: Int?, below: Int?, offside: Bool) -> Int {
+        guard let above, let below else { return 0 }
+        if above < below { return above + 1 }
+        if above == below { return below }
+        return offside ? below : below + 1
     }
 
     /// Base alpha used for the fill of each indent block.
