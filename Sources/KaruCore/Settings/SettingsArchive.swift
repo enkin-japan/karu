@@ -65,7 +65,7 @@ enum SettingsArchive {
     }
     static var keys: Set<String> {
         boolKeys.union(widthKeys).union([EditorFontSettings.fontSizeKey, ScratchpadStore.fontSizeKey,
-            L10n.defaultsKey, HotKeyCenter.keyCodeDefaultsKey, HotKeyCenter.modifiersDefaultsKey,
+            L10n.defaultsKey, AppAppearance.defaultsKey, HotKeyCenter.keyCodeDefaultsKey, HotKeyCenter.modifiersDefaultsKey,
             "scratchpad.hotkey.character", LanguageMenuSettings.hiddenKey])
     }
     static func export(defaults: UserDefaults = .standard, commands: [ShortcutCommand]? = nil) throws -> Data {
@@ -77,6 +77,13 @@ enum SettingsArchive {
                 // they are dropped here rather than failing the whole export.
                 let hidden = LanguageMenuSettings.sanitized((value as? [Any] ?? []).compactMap { $0 as? String })
                 if !hidden.isEmpty { values[key] = .array(hidden.map(Value.string)) }
+                continue
+            }
+            if key == AppAppearance.defaultsKey {
+                // Unknown values mean "system" to the app (no key): dropped
+                // rather than failing the whole export.
+                let appearance = AppAppearance.parse(value)
+                if appearance != .system { values[key] = .string(appearance.rawValue) }
                 continue
             }
             if let n = value as? NSNumber {
@@ -134,6 +141,9 @@ enum SettingsArchive {
             case .string(let string):
                 if key == L10n.defaultsKey {
                     guard AppLanguage(rawValue: string) != nil else { throw Failure.value(key) }
+                } else if key == AppAppearance.defaultsKey {
+                    // "system" is the absent key, never a stored value.
+                    guard AppAppearance.parse(string) != .system else { throw Failure.value(key) }
                 } else if key == "scratchpad.hotkey.character" {
                     guard string.utf16.count == 1, string == string.lowercased() else { throw Failure.value(key) }
                 } else { throw Failure.value(key) }

@@ -99,7 +99,7 @@ private final class IsolatedRunPage {
 struct SettingsWindowTests {
     /// Every control identifier the six pages must expose, each exactly once.
     static let expectedIdentifiers: [String] = [
-        "settings.uiLanguage", "settings.autoSave", "settings.fileDefaults",
+        "settings.uiLanguage", "settings.appearance", "settings.autoSave", "settings.fileDefaults",
         "settings.export", "settings.import", "settings.backupResult",
         "settings.fontSize", "settings.fontSizeStepper", "settings.indentLanguage",
         "settings.indentWidth", "settings.indentWidthStepper",
@@ -173,6 +173,36 @@ struct SettingsWindowTests {
         // Run's module toggle lives on the Run page, not on Code.
         #expect(controlIdentifiers(run.page.view).contains("settings.module.run"))
         #expect(Set(found).isSubset(of: Set(Self.expectedIdentifiers)), "\(Set(found).subtracting(Self.expectedIdentifiers))")
+    }
+
+    /// The appearance popup sits directly below the UI-language row, lists
+    /// System / Light / Dark in the current language and shows the stored
+    /// choice. Structure only: the page writes to `UserDefaults.standard` and
+    /// `NSApp.appearance` (no injection), so choosing an item is covered by the
+    /// pure layer in `AppearanceSettingsTests` instead.
+    @Test func generalPageOffersTheAppearanceChoice() throws {
+        let page = GeneralSettingsPage()
+        page.view.frame = NSRect(origin: .zero, size: page.view.fittingSize)
+        page.view.layoutSubtreeIfNeeded()
+        let popup = try #require(view("settings.appearance", in: page.view) as? NSPopUpButton)
+        let language = try #require(view("settings.uiLanguage", in: page.view))
+        #expect(popup.itemTitles == [L10n.t(.prefAppearanceSystem), L10n.t(.prefAppearanceLight),
+                                     L10n.t(.prefAppearanceDark)])
+        #expect(popup.indexOfSelectedItem == AppAppearance.allCases.firstIndex(of: AppAppearance.stored()))
+        #expect(popup.target === page && popup.action != nil)
+        // Directly below the language row: same control column, next row down
+        // (flipped or not, nothing else lies between the two).
+        let languageFrame = language.convert(language.bounds, to: page.view)
+        let popupFrame = popup.convert(popup.bounds, to: page.view)
+        #expect(abs(languageFrame.minX - popupFrame.minX) < 0.5)
+        let between = controlIdentifiers(page.view).filter { id in
+            guard let other = view(id, in: page.view), other !== popup, other !== language else { return false }
+            let frame = other.convert(other.bounds, to: page.view)
+            return frame.midY > min(languageFrame.midY, popupFrame.midY)
+                && frame.midY < max(languageFrame.midY, popupFrame.midY)
+        }
+        #expect(between.isEmpty, "\(between)")
+        #expect(abs(languageFrame.midY - popupFrame.midY) > 1)
     }
 
     /// The Run page's widest content keeps the same margin on the right as on

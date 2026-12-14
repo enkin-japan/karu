@@ -1,8 +1,8 @@
 import AppKit
 import UniformTypeIdentifiers
 
-/// Settings › General: UI language, auto-save on focus loss, default file
-/// applications (sheet) and settings export / import.
+/// Settings › General: UI language, appearance, auto-save on focus loss,
+/// default file applications (sheet) and settings export / import.
 @MainActor
 final class GeneralSettingsPage: NSObject, SettingsPage {
     let view: NSView
@@ -10,6 +10,8 @@ final class GeneralSettingsPage: NSObject, SettingsPage {
 
     private let form = SettingsForm()
     private let uiLanguagePopup = NSPopUpButton()
+    /// Rows follow `AppAppearance.allCases` (System, Light, Dark).
+    private let appearancePopup = NSPopUpButton()
     private var autoSaveButton: NSButton!
     private var fileDefaultsButton: NSButton!
     private var exportButton: NSButton!
@@ -30,6 +32,14 @@ final class GeneralSettingsPage: NSObject, SettingsPage {
         uiLanguagePopup.action = #selector(uiLanguageChanged(_:))
         uiLanguagePopup.identifier = NSUserInterfaceItemIdentifier("settings.uiLanguage")
         form.addRow(label: .prefLanguageLabel, control: uiLanguagePopup)
+
+        for appearance in AppAppearance.allCases {
+            appearancePopup.addItem(withTitle: Self.title(for: appearance))
+        }
+        appearancePopup.target = self
+        appearancePopup.action = #selector(appearanceChanged(_:))
+        appearancePopup.identifier = NSUserInterfaceItemIdentifier("settings.appearance")
+        form.addRow(label: .prefAppearanceLabel, control: appearancePopup)
 
         form.addSeparator()
         autoSaveButton = SettingsForm.checkbox("settings.autoSave", target: self, action: #selector(autoSaveToggled(_:)))
@@ -67,10 +77,24 @@ final class GeneralSettingsPage: NSObject, SettingsPage {
         let selected = uiLanguagePopup.indexOfSelectedItem
         uiLanguagePopup.item(at: 0)?.title = L10n.t(.prefLanguageSystem)
         uiLanguagePopup.selectItem(at: selected)
+        let selectedAppearance = appearancePopup.indexOfSelectedItem
+        for (index, appearance) in AppAppearance.allCases.enumerated() {
+            appearancePopup.item(at: index)?.title = Self.title(for: appearance)
+        }
+        appearancePopup.selectItem(at: selectedAppearance)
+    }
+
+    private static func title(for appearance: AppAppearance) -> String {
+        switch appearance {
+        case .system: return L10n.t(.prefAppearanceSystem)
+        case .light: return L10n.t(.prefAppearanceLight)
+        case .dark: return L10n.t(.prefAppearanceDark)
+        }
     }
 
     private func loadState() {
         selectCurrentUILanguage()
+        appearancePopup.selectItem(at: AppAppearance.allCases.firstIndex(of: AppAppearance.stored()) ?? 0)
         autoSaveButton.state = AutoSavePolicy.defaultEnabled ? .on : .off
     }
 
@@ -115,6 +139,14 @@ final class GeneralSettingsPage: NSObject, SettingsPage {
         } else {
             L10n.set(AppLanguage.allCases[index - 1])
         }
+    }
+
+    /// Persists and applies at once: `NSApp.appearance` re-renders every open
+    /// window, so no per-window push is needed.
+    @objc private func appearanceChanged(_ sender: NSPopUpButton) {
+        let index = sender.indexOfSelectedItem
+        guard AppAppearance.allCases.indices.contains(index) else { return }
+        AppAppearance.set(AppAppearance.allCases[index])
     }
 
     @objc private func autoSaveToggled(_ sender: NSButton) {

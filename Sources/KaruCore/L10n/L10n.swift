@@ -147,6 +147,7 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case prefBracketPairColours
     case prefAutoSaveOnFocusLoss
     case prefLanguageLabel, prefLanguageSystem
+    case prefAppearanceLabel, prefAppearanceSystem, prefAppearanceLight, prefAppearanceDark
     // Settings window toolbar tabs and the Code page's module row label.
     case settingsTabGeneral, settingsTabEditing, settingsTabCode, settingsTabRun, settingsTabShortcuts
     case prefModulesLabel

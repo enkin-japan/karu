@@ -58,6 +58,7 @@ final class SettingsForm {
     /// as wide as the widest of them.
     static let labelKeys: [L10nKey] = [
         .prefLanguageLabel,
+        .prefAppearanceLabel,
         .prefFontSizeLabel,
         .prefIndentWidthLabel,
         .prefModulesLabel,

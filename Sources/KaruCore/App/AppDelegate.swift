@@ -63,6 +63,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Applies the user's appearance choice before any window exists: a file
+    /// opened from Finder is delivered (`application(_:open:)`) between this
+    /// and `applicationDidFinishLaunching`, so applying it there could show
+    /// one frame in the system appearance. The diagnostic hooks that force an
+    /// appearance (KARU_INDENTTEST, KARU_GHOSTTEST, KARU_SNAPSHOT) assign it
+    /// in `applicationDidFinishLaunching`, later, and so still win.
+    public func applicationWillFinishLaunching(_ notification: Notification) {
+        AppAppearance.applyStored()
+    }
+
     public func applicationDidFinishLaunching(_ notification: Notification) {
         if UpdateController.isSupported {
             updateController = UpdateController()
@@ -685,10 +695,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             // Deterministic rendering for the pixel checks in visual-smoke.sh:
             // force light appearance so the bright/dark thresholds hold no matter
             // the system theme (auto dark mode at night broke the smoke test).
-            // KARU_SNAPSHOT_APPEARANCE=dark opts a diagnostic run into dark mode.
+            // KARU_SNAPSHOT_APPEARANCE=dark opts a diagnostic run into dark mode;
+            // =setting leaves the appearance setting applied at launch in place
+            // (to check that the stored choice reaches the windows).
             let env = ProcessInfo.processInfo.environment
-            NSApp.appearance = NSAppearance(
-                named: env["KARU_SNAPSHOT_APPEARANCE"] == "dark" ? .darkAqua : .aqua)
+            if env["KARU_SNAPSHOT_APPEARANCE"] != "setting" {
+                NSApp.appearance = NSAppearance(
+                    named: env["KARU_SNAPSHOT_APPEARANCE"] == "dark" ? .darkAqua : .aqua)
+            }
             // KARU_SNAPSHOT_SCROLLEND=1 scrolls to the document end before the
             // capture — needed to reproduce scrolled-state bugs (titlebar
             // underlap, scroll-edge effects) that never show at offset zero.

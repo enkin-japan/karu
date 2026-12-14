@@ -252,9 +252,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         window?.title = selectedPage.title
     }
 
-    /// Pushes the imported editor flags to every open editor. Done here, not by
-    /// the Editing page, which may not exist when an import happens.
+    /// Pushes the imported editor flags to every open editor, and re-applies
+    /// the imported appearance app-wide. Done here, not by the Editing page,
+    /// which may not exist when an import happens.
     @objc private func settingsImported() {
+        AppAppearance.applyStored()
         forEachEditorTextView {
             $0.indentRainbowEnabled = IndentRainbow.defaultEnabled
             $0.autoClosePairsEnabled = AutoClosePairs.defaultEnabled
