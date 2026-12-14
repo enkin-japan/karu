@@ -94,6 +94,9 @@ public final class DocumentAnalysis: NSObject, TextStorageObserving {
     public enum CheckpointAdvancer {
         /// A profiled language's generic scanner.
         case generic(LexicalScanner)
+        /// The highlighter's generic scanner, also counting bracket depth
+        /// into the states (H3, `BracketPairs.advance`).
+        case countingBrackets(LexicalScanner, BracketPairs.Counting)
         /// Python's highlight tokenizer (line starts only).
         case python(LanguageDefinition)
 
@@ -108,6 +111,20 @@ public final class DocumentAnalysis: NSObject, TextStorageObserving {
                                   advance: { from, to, state in scanner.advance(ns, from: from, to: to, state: &state) },
                                   advanceToSafePoint: { from, to, stop, state in
                                       scanner.advance(ns, from: from, to: to, stoppingAtSafePointFrom: stop, state: &state)
+                                  },
+                                  deadline: deadline).finished
+            case .countingBrackets(let scanner, let counting):
+                return store.walk(toward: target, in: ns, stepEnd: target, initial: LexicalScanState(),
+                                  unwrap: { if case .generic(let s) = $0 { return s } else { return nil } },
+                                  wrap: { .generic($0) },
+                                  advance: { from, to, state in
+                                      BracketPairs.advance(scanner, in: ns, from: from, to: to, state: &state,
+                                                           counting: counting)
+                                  },
+                                  advanceToSafePoint: { from, to, stop, state in
+                                      BracketPairs.advance(scanner, in: ns, from: from, to: to,
+                                                           stoppingAtSafePointFrom: stop, state: &state,
+                                                           counting: counting)
                                   },
                                   deadline: deadline).finished
             case .python(let language):

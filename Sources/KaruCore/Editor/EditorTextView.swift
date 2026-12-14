@@ -323,6 +323,17 @@ public final class EditorTextView: NSTextView {
         }
     }
 
+    /// Whether the highlighter colours brackets by pair depth (H3). Defaults
+    /// from UserDefaults key `editor.bracketPairColours` (on when unset).
+    /// A change is posted (`BracketPairs.didChangeNotification`, this view as
+    /// the object) for this view's `HighlightEngine`, which repaints.
+    public var bracketPairColoursEnabled: Bool = BracketPairs.defaultEnabled {
+        didSet {
+            guard oldValue != bracketPairColoursEnabled else { return }
+            NotificationCenter.default.post(name: BracketPairs.didChangeNotification, object: self)
+        }
+    }
+
     /// Whether auto-closing brackets / quotes and selection-wrapping are active.
     /// Defaults from UserDefaults key `editor.autoClosePairs` (on when unset).
     /// Pure state flag — no redraw needed, it only gates the input overrides.

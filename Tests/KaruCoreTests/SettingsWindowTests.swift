@@ -103,7 +103,7 @@ struct SettingsWindowTests {
         "settings.export", "settings.import", "settings.backupResult",
         "settings.fontSize", "settings.fontSizeStepper", "settings.indentLanguage",
         "settings.indentWidth", "settings.indentWidthStepper",
-        "settings.usesSpaces", "settings.indentRainbow", "settings.autoClosePairs",
+        "settings.usesSpaces", "settings.indentRainbow", "settings.bracketPairColours", "settings.autoClosePairs",
         "settings.caretScrollMargin",
         "settings.languageList", "settings.projectFolders",
         "settings.scratchpadHotkey", "settings.scratchpadHotkeyReset",

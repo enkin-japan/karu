@@ -543,6 +543,16 @@ public struct LexicalScanState: Sendable, Hashable {
 
     private var box: Box?
 
+    /// Bracket nesting depth reached here (H3, bracket pair colours): the
+    /// unclosed `(` `[` `{` in code before this point, counted by the
+    /// highlighter's walk (`BracketPairs`), never by the scanner itself — a
+    /// plain `LexicalScanner` pass leaves it as it found it, so stores that do
+    /// not count (completion's) keep 0 here. Part of equality, so a pending
+    /// checkpoint is confirmed only when the walk reaches it with the same
+    /// depth; not part of `isEmpty`, and a child's `embedded` state never
+    /// carries one (one counter per document).
+    public internal(set) var bracketDepth: Int32 = 0
+
     public init() {}
 
     /// The child's state while inside an embedded body whose child is not
@@ -554,6 +564,6 @@ public struct LexicalScanState: Sendable, Hashable {
         set { box = newValue.map(Box.init) }
     }
 
-    /// True outside every construct (plain code).
+    /// True outside every construct (plain code), whatever `bracketDepth`.
     public var isEmpty: Bool { frames.isEmpty && box == nil }
 }

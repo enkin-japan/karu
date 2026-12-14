@@ -1,7 +1,8 @@
 import AppKit
 
 /// Settings › Editing: editor font size, per-language indent width, Tab inserts
-/// spaces, indent rainbow, auto-closing pairs and the caret scroll margin.
+/// spaces, indent rainbow, bracket pair colours, auto-closing pairs and the
+/// caret scroll margin.
 /// Settings that affect open windows are pushed to every live `EditorTextView`
 /// so the effect is visible without reopening.
 @MainActor
@@ -16,6 +17,7 @@ final class EditingSettingsPage: NSObject, SettingsPage {
     private let indentWidth = SettingsForm.numberField(min: 2, max: 8)
     private var usesSpacesButton: NSButton!
     private var rainbowButton: NSButton!
+    private var bracketColoursButton: NSButton!
     private var autoCloseButton: NSButton!
     private var caretMarginButton: NSButton!
 
@@ -75,6 +77,9 @@ final class EditingSettingsPage: NSObject, SettingsPage {
         form.addRow(label: nil, control: usesSpacesButton)
         rainbowButton = SettingsForm.checkbox("settings.indentRainbow", target: self, action: #selector(rainbowToggled(_:)))
         form.addRow(label: nil, control: rainbowButton)
+        bracketColoursButton = SettingsForm.checkbox("settings.bracketPairColours", target: self,
+                                                     action: #selector(bracketColoursToggled(_:)))
+        form.addRow(label: nil, control: bracketColoursButton)
 
         form.addSeparator()
         autoCloseButton = SettingsForm.checkbox("settings.autoClosePairs", target: self, action: #selector(autoCloseToggled(_:)))
@@ -104,6 +109,7 @@ final class EditingSettingsPage: NSObject, SettingsPage {
     private func reloadStrings() {
         usesSpacesButton.title = L10n.t(.prefInsertSpaces)
         rainbowButton.title = L10n.t(.prefIndentRainbow)
+        bracketColoursButton.title = L10n.t(.prefBracketPairColours)
         autoCloseButton.title = L10n.t(.prefAutoClosePairs)
         caretMarginButton.title = L10n.t(.prefCaretScrollMargin)
     }
@@ -111,6 +117,7 @@ final class EditingSettingsPage: NSObject, SettingsPage {
     private func loadState() {
         usesSpacesButton.state = IndentSettings().usesSpaces ? .on : .off
         rainbowButton.state = IndentRainbow.defaultEnabled ? .on : .off
+        bracketColoursButton.state = BracketPairs.defaultEnabled ? .on : .off
         autoCloseButton.state = AutoClosePairs.defaultEnabled ? .on : .off
         caretMarginButton.state = CaretScrollMargin.defaultEnabled ? .on : .off
         reloadIndentWidth()
@@ -189,6 +196,13 @@ final class EditingSettingsPage: NSObject, SettingsPage {
         UserDefaults.standard.set(enabled, forKey: IndentRainbow.enabledKey)
         // Push to open editors so the toggle is visible immediately.
         forEachEditorTextView { $0.indentRainbowEnabled = enabled }
+    }
+
+    @objc private func bracketColoursToggled(_ sender: NSButton) {
+        let enabled = sender.state == .on
+        UserDefaults.standard.set(enabled, forKey: BracketPairs.enabledKey)
+        // Push to open editors: each one's highlighter repaints its band.
+        forEachEditorTextView { $0.bracketPairColoursEnabled = enabled }
     }
 
     @objc private func autoCloseToggled(_ sender: NSButton) {

@@ -71,6 +71,13 @@ struct SyntaxPaletteTests {
         .attributeName: (0x9CDCFE, 0xE50000),
         .heading: (0x569CD6, 0x800000),
         .markupValue: (0xCE9178, 0x0000FF),
+        // H3 bracket pair colours: the indent rainbow's level palette, and red.
+        .bracket0: IndentRainbow.levelPalette[0],
+        .bracket1: IndentRainbow.levelPalette[1],
+        .bracket2: IndentRainbow.levelPalette[2],
+        .bracket3: IndentRainbow.levelPalette[3],
+        .bracket4: IndentRainbow.levelPalette[4],
+        .bracketUnmatched: (0xFF3333, 0xE00000),
         .plain: nil,
     ]
 
@@ -149,7 +156,7 @@ struct SyntaxPaletteTests {
     }
 
     @Test func onlyHeadingsAreBold() {
-        #expect(TokenKind.allCases.filter(HighlightTheme.isBold) == [.heading])
+        #expect(Set(TokenKind.allCases.filter(HighlightTheme.isBold)) == [.heading, .bracketUnmatched])
         #expect(HighlightTheme.emphasisStrokeWidth < 0)
     }
 }

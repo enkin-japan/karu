@@ -71,6 +71,16 @@ public struct HighlightTheme {
         // `string` in Dark Modern; Light Modern's `string.quoted.*.html|xml`,
         // `string.unquoted.cdata.xml`, `string.unquoted.*.yaml`.
         case .markupValue:            return (0xCE9178, 0x0000FF)
+        // Bracket pair colours (H3): the indent rainbow's level palette, and
+        // a red for an excess closer.
+        case .bracket0:               return IndentRainbow.levelPalette[0]
+        case .bracket1:               return IndentRainbow.levelPalette[1]
+        case .bracket2:               return IndentRainbow.levelPalette[2]
+        case .bracket3:               return IndentRainbow.levelPalette[3]
+        case .bracket4:               return IndentRainbow.levelPalette[4]
+        // An excess closing bracket: a stronger red than the palette's red
+        // level colour, and drawn bold (`isBold`) to tell the two apart.
+        case .bracketUnmatched:       return (0xFF3333, 0xE00000)
         case .plain:                  return nil
         }
     }
@@ -79,7 +89,10 @@ public struct HighlightTheme {
     /// themes). Temporary attributes cannot change the font, so the engine
     /// draws them with a fill-and-stroke emphasis (`emphasisStrokeWidth`)
     /// that leaves layout untouched.
-    public static func isBold(_ kind: TokenKind) -> Bool { kind == .heading }
+    ///
+    /// Also the excess closing bracket (H3): one of the bracket level
+    /// colours is red, so the colour alone would not mark it.
+    public static func isBold(_ kind: TokenKind) -> Bool { kind == .heading || kind == .bracketUnmatched }
 
     /// Negative stroke width (percent of the font size) for bold kinds: the
     /// glyphs are filled and outlined in the same colour, which thickens them
@@ -162,6 +175,10 @@ private extension NSColor {
 ///   (`LanguageDefinition.embeddedDefinition`); in their ranges the
 ///   identifier pass uses the child's policy only — no declaration roles and
 ///   no symbol table, both being the host document's.
+/// - **Bracket pair colours** (H3, `BracketPairs`): the walk to the band
+///   counts bracket depth into the lexical states (and so into the
+///   checkpoints); the band's brackets get depth tokens laid over the rule
+///   tokens (`bandTokens(…brackets:)`) while `bracketPairColoursEnabled`.
 @MainActor
 public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnalysisConsumer {
     private weak var textView: NSTextView?
@@ -204,6 +221,19 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
 
     /// Whether the `highlight` module is currently on.
     private var moduleEnabled: Bool
+
+    /// Whether brackets are coloured by pair depth (H3, `BracketPairs`):
+    /// from the text view's `bracketPairColoursEnabled` (an `EditorTextView`,
+    /// followed through `BracketPairs.didChangeNotification`), else the
+    /// setting. Changing it repaints the band; the depth counting itself
+    /// does not depend on it.
+    public var bracketPairColoursEnabled: Bool {
+        didSet {
+            guard oldValue != bracketPairColoursEnabled else { return }
+            paintedRange = nil
+            scheduleHighlight()
+        }
+    }
 
     /// The character range actually painted by the last `highlightVisibleRange`
     /// pass (the overscanned span, whole lines except inside a long line — not
@@ -266,6 +296,8 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
         self.moduleSettings = moduleSettings
         self.moduleCenter = moduleCenter
         self.moduleEnabled = moduleSettings.isEnabled(.highlight)
+        self.bracketPairColoursEnabled = (textView as? EditorTextView)?.bracketPairColoursEnabled
+            ?? BracketPairs.defaultEnabled
         // Created before this engine observes module changes, so the analysis
         // sees each toggle first (same order as in an editor window).
         self.analysis = analysis ?? DocumentAnalysis(textView: textView,
@@ -287,6 +319,11 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
         NotificationCenter.default.addObserver(
             self, selector: #selector(viewportChanged),
             name: NSView.frameDidChangeNotification, object: textView
+        )
+        // Follow the text view's bracket pair colours toggle (H3).
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(bracketPairColoursChanged),
+            name: BracketPairs.didChangeNotification, object: textView
         )
         // React to the module switch on the module settings' center.
         moduleCenter.addObserver(
@@ -367,7 +404,9 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
         // The tokenizer whose states `analysis.checkpoints` hold, for the
         // analysis's sliced catch-up (T17.15d-A).
         analysis.highlightCheckpointAdvancer = language.flatMap { definition in
-            if let scanner = definition.lexicalScanner { return .generic(scanner) }
+            if let scanner = definition.lexicalScanner {
+                return .countingBrackets(scanner, BracketPairs.Counting(definition))
+            }
             return definition.identifier == "python" ? .python(definition) : nil
         }
     }
@@ -460,6 +499,11 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
         }
         pendingViewport = item
         DispatchQueue.main.async(execute: item)
+    }
+
+    @objc private func bracketPairColoursChanged() {
+        guard let textView = textView as? EditorTextView else { return }
+        bracketPairColoursEnabled = textView.bracketPairColoursEnabled
     }
 
     @objc private func moduleSettingsChanged(_ note: Notification) {
@@ -733,7 +777,7 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
         // Computed before clearing, since a sliced band's actual extent is
         // only known once the scanner has found its safe points.
         let band = Self.bandTokens(in: ns, bounds: bounds, language: language,
-                                   checkpoints: &analysis.checkpoints)
+                                   checkpoints: &analysis.checkpoints, brackets: bracketPairColoursEnabled)
         let paintChars = band.painted
         guard paintChars.length > 0 else { return }
 
@@ -757,7 +801,8 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
         // the same range), then the symbol table and the language's default,
         // per `IdentifierPolicy`. String / comment / keyword colours always
         // win over symbol colours.
-        var tokens = band.tokens
+        // Bracket pair colours (H3) over the rule tokens.
+        var tokens = BracketPairs.merged(band.tokens, brackets: band.brackets)
         let roles = roleTokens(in: paintChars, ns: ns, language: language, embedded: band.embedded)
         let identifiers = Self.identifierTokens(in: ns, range: paintChars, tokens: &tokens, roles: roles,
                                                 table: symbolTable, language: language,
@@ -827,19 +872,32 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
                                        checkpoints: inout CheckpointStore)
         -> (tokens: [(range: NSRange, kind: TokenKind)], painted: NSRange,
             embedded: [(range: NSRange, language: Int)]) {
+        let band = bandTokens(in: ns, bounds: bounds, language: language, checkpoints: &checkpoints, brackets: false)
+        return (band.tokens, band.painted, band.embedded)
+    }
+
+    /// `bandTokens(in:bounds:language:checkpoints:)`, plus — with `brackets`
+    /// — the band's bracket tokens (H3, `BracketPairs`; ascending, one unit
+    /// each, inside `painted`), kept apart from the rule tokens. None in the
+    /// stateless slice of a long Python line, whose depth is not known.
+    nonisolated static func bandTokens(in ns: NSString, bounds: BandBounds, language: LanguageDefinition,
+                                       checkpoints: inout CheckpointStore, brackets: Bool)
+        -> (tokens: [(range: NSRange, kind: TokenKind)], painted: NSRange,
+            embedded: [(range: NSRange, language: Int)], brackets: [(range: NSRange, kind: TokenKind)]) {
         if let scanner = language.lexicalScanner {
             return profiledBandTokens(in: ns, bounds: bounds, language: language, scanner: scanner,
-                                      checkpoints: &checkpoints)
+                                      checkpoints: &checkpoints, brackets: brackets)
         }
-        let band = lineBandTokens(in: ns, bounds: bounds, language: language, checkpoints: &checkpoints)
-        return (band.tokens, band.painted, [])
+        let band = lineBandTokens(in: ns, bounds: bounds, language: language, checkpoints: &checkpoints,
+                                  brackets: brackets && language.bracketPairColours)
+        return (band.tokens, band.painted, [], band.brackets)
     }
 
     private nonisolated static func profiledBandTokens(in ns: NSString, bounds: BandBounds,
                                                        language: LanguageDefinition, scanner: LexicalScanner,
-                                                       checkpoints: inout CheckpointStore)
+                                                       checkpoints: inout CheckpointStore, brackets: Bool)
         -> (tokens: [(range: NSRange, kind: TokenKind)], painted: NSRange,
-            embedded: [(range: NSRange, language: Int)]) {
+            embedded: [(range: NSRange, language: Int)], brackets: [(range: NSRange, kind: TokenKind)]) {
         var from = bounds.start
         var paintStart = bounds.start
         var state: LexicalScanState
@@ -854,6 +912,7 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
         } else {
             state = lexicalScanState(at: bounds.start, in: ns, language: language, checkpoints: &checkpoints)
         }
+        let startState = state
         var tokens: [(range: NSRange, kind: TokenKind)] = []
         var embedded: [(range: NSRange, language: Int)] = []
         var end = bounds.end
@@ -873,7 +932,11 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
                 return piece.length > 0 ? (piece, span.language) : nil
             }
         }
-        return (tokens, painted, embedded)
+        let bracketTokens = brackets
+            ? BracketPairs.tokens(scanner, in: ns, from: from, to: end, state: startState,
+                                  counting: BracketPairs.Counting(language), paintFrom: paintStart)
+            : []
+        return (tokens, painted, embedded, bracketTokens)
     }
 
     /// `tokens` (ascending) restricted to `range`.
@@ -888,8 +951,9 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
     // swiftlint:disable:next function_body_length
     private nonisolated static func lineBandTokens(in ns: NSString, bounds: BandBounds,
                                                    language: LanguageDefinition,
-                                                   checkpoints: inout CheckpointStore)
-        -> (tokens: [(range: NSRange, kind: TokenKind)], painted: NSRange) {
+                                                   checkpoints: inout CheckpointStore, brackets: Bool)
+        -> (tokens: [(range: NSRange, kind: TokenKind)], painted: NSRange,
+            brackets: [(range: NSRange, kind: TokenKind)]) {
         let start = bounds.start
         let end = bounds.end
         let length = ns.length
@@ -899,6 +963,7 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
         /// Python's state at `loc`, when known.
         var pythonState: PythonTokenizer.State?
         var tokens: [(range: NSRange, kind: TokenKind)] = []
+        var bracketTokens: [(range: NSRange, kind: TokenKind)] = []
         var loc = start
         while loc < end {
             // The line holding `loc`: its start when known (`loc` is a line
@@ -925,7 +990,13 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
                 if isPython {
                     var state = pythonState
                         ?? pythonLexicalState(at: loc, in: ns, language: language, checkpoints: &checkpoints)
-                    lineTokens = PythonTokenizer.scan(lineString, language: language, state: &state)
+                    let lineStart = loc
+                    lineTokens = PythonTokenizer.scan(lineString, language: language, state: &state,
+                                                      brackets: !brackets ? nil : { offset, slot in
+                                                          bracketTokens.append((NSRange(location: lineStart + offset,
+                                                                                        length: 1),
+                                                                                BracketPairs.kind(slot: slot)))
+                                                      })
                     pythonState = state
                 } else {
                     lineTokens = language.tokenize(line: lineString)
@@ -958,7 +1029,7 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
             guard sliceEnd > loc else { break }
             loc = sliceEnd
         }
-        return (tokens, NSRange(location: start, length: max(0, end - start)))
+        return (tokens, NSRange(location: start, length: max(0, end - start)), bracketTokens)
     }
 
     /// The generic scanner's state at `start` (a line start) for a profiled
@@ -975,16 +1046,21 @@ public final class HighlightEngine: NSObject, TextStorageObserving, DocumentAnal
                                               checkpoints: inout CheckpointStore)
         -> (position: Int, state: LexicalScanState) {
         guard let scanner = language.lexicalScanner else { return (start, LexicalScanState()) }
+        // Counting bracket depth as it goes (H3), like the analysis's
+        // catch-up (`CheckpointAdvancer.countingBrackets`).
+        let counting = BracketPairs.Counting(language)
         return resumeLexicalState(at: start, in: ns, languageIdentifier: language.identifier,
                                   initial: LexicalScanState(), checkpoints: &checkpoints,
                                   unwrap: { if case .generic(let s) = $0 { return s } else { return nil } },
                                   wrap: { .generic($0) },
                                   advance: { from, to, state in
-                                      scanner.advance(ns, from: from, to: to, state: &state)
+                                      BracketPairs.advance(scanner, in: ns, from: from, to: to, state: &state,
+                                                           counting: counting)
                                   },
                                   advanceToSafePoint: { from, to, target, state in
-                                      scanner.advance(ns, from: from, to: to, stoppingAtSafePointFrom: target,
-                                                      state: &state)
+                                      BracketPairs.advance(scanner, in: ns, from: from, to: to,
+                                                           stoppingAtSafePointFrom: target, state: &state,
+                                                           counting: counting)
                                   })
     }
 

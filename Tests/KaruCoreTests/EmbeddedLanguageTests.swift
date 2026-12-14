@@ -769,11 +769,19 @@ private func minifiedHTML(units: Int) -> String {
 
 /// Token kind per unit of the whole text, with the identifier pass the
 /// engine adds (no roles, no table).
-private func fullPassKinds(_ def: LanguageDefinition, _ ns: NSString) -> [TokenKind?] {
+/// With `brackets`, the bracket pair colours the engine lays over the rule
+/// tokens are included (H3, counted from offset 0).
+private func fullPassKinds(_ def: LanguageDefinition, _ ns: NSString, brackets: Bool = false) -> [TokenKind?] {
     var state = LexicalScanState()
     let whole = NSRange(location: 0, length: ns.length)
     let result = def.embeddedTokens(in: ns, range: whole, stop: nil, state: &state)
     var tokens = result.tokens
+    if brackets {
+        var store = CheckpointStore()
+        let bounds = HighlightEngine.BandBounds(start: 0, startMidLine: false, end: ns.length, endMidLine: false)
+        tokens = BracketPairs.merged(tokens, brackets: HighlightEngine.bandTokens(
+            in: ns, bounds: bounds, language: def, checkpoints: &store, brackets: true).brackets)
+    }
     let identifiers = HighlightEngine.identifierTokens(in: ns, range: whole, tokens: &tokens, roles: [], table: nil,
                                                        language: def, embedded: result.languages)
     var out = [TokenKind?](repeating: nil, count: ns.length)
@@ -955,7 +963,7 @@ struct EmbeddedLongLineEngineTests {
         let text = minifiedHTML(units: 256 * 1024)
         let painter = Painter(text: text, language: "html")
         let ns = painter.ns
-        let full = await Task.detached { fullPassKinds(HTMLLanguage.make(), text as NSString) }.value
+        let full = await Task.detached { fullPassKinds(HTMLLanguage.make(), text as NSString, brackets: true) }.value
         let theme = HighlightTheme()
         func expected(_ range: NSRange) -> [ObjectIdentifier?] {
             full[range.location..<NSMaxRange(range)].map { kind in kind.flatMap { theme.color(for: $0) }.map { ObjectIdentifier($0) } }

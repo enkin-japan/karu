@@ -577,14 +577,21 @@ private final class SlicePainter {
 /// The colours one full single pass of `tokens` over the whole text gives,
 /// per unit of a requested range — with the identifier pass the engine adds
 /// (T17.7: JS colours every identifier; no declarations here, so no roles
-/// and no table).
+/// and no table) and, with `brackets`, the bracket pair colours it lays over
+/// the rule tokens first (H3, counted from offset 0).
 private struct FullPass: @unchecked Sendable {
     let tokens: [(range: NSRange, kind: TokenKind)]
 
-    init(_ def: LanguageDefinition, _ ns: NSString) {
+    init(_ def: LanguageDefinition, _ ns: NSString, brackets: Bool = false) {
         var state = LexicalScanState()
         let whole = NSRange(location: 0, length: ns.length)
         var ruleTokens = def.tokens(in: ns, range: whole, state: &state)
+        if brackets {
+            var store = CheckpointStore()
+            let bounds = HighlightEngine.BandBounds(start: 0, startMidLine: false, end: ns.length, endMidLine: false)
+            ruleTokens = BracketPairs.merged(ruleTokens, brackets: HighlightEngine.bandTokens(
+                in: ns, bounds: bounds, language: def, checkpoints: &store, brackets: true).brackets)
+        }
         let identifiers = HighlightEngine.identifierTokens(in: ns, range: whole, tokens: &ruleTokens, roles: [],
                                                            table: nil, policy: def.identifierPolicy)
         tokens = (ruleTokens + identifiers).sorted { $0.range.location < $1.range.location }
@@ -592,9 +599,9 @@ private struct FullPass: @unchecked Sendable {
 
     /// Computed off the main actor, so the heavy reference pass does not hold
     /// up the other suites' main-actor work.
-    static func detached(_ language: String, _ text: String) async -> FullPass {
+    static func detached(_ language: String, _ text: String, brackets: Bool = false) async -> FullPass {
         await Task.detached {
-            FullPass(LanguageRegistry.definition(forIdentifier: language)!, text as NSString)
+            FullPass(LanguageRegistry.definition(forIdentifier: language)!, text as NSString, brackets: brackets)
         }.value
     }
 
@@ -728,7 +735,7 @@ struct LongLineSlicingEngineTests {
         let painter = SlicePainter(text: text, language: "json")
         let ns = painter.ns
         let def = JSONLanguage.make()
-        var full = await FullPass.detached("json", text)
+        var full = await FullPass.detached("json", text, brackets: true)
 
         let top = expectBandMatches(painter, full, "after setLanguage")
         #expect(top.contains(colour(.jsonKey)) && top.contains(colour(.string)) && top.contains(colour(.number)))
@@ -760,7 +767,7 @@ struct LongLineSlicingEngineTests {
         #expect(survivors.entries.allSatisfy { $0.offset < editAt - CheckpointStore.editMargin })
         #expect(survivors.pending.allSatisfy { $0.offset > editAt + CheckpointStore.editMargin })
         await pump(0.3)
-        full = await FullPass.detached("json", painter.textView.string)
+        full = await FullPass.detached("json", painter.textView.string, brackets: true)
         await painter.paint(at: probe.location + 1)
         _ = try #require(painter.engine.paintedRange)
         expectBandMatches(painter, full, "after edit")
@@ -802,7 +809,7 @@ struct LongLineSlicingEngineTests {
         let painter = SlicePainter(text: text, language: "javascript")
         let ns = painter.ns
         let lineStart = (prefix as NSString).length
-        var full = await FullPass.detached("javascript", text)
+        var full = await FullPass.detached("javascript", text, brackets: true)
         #expect(painter.engine.analysis.declarations?.scan.table.isEmpty ?? true)
 
         expectBandMatches(painter, full, "after setLanguage")
@@ -838,7 +845,7 @@ struct LongLineSlicingEngineTests {
         #expect(!kept.isEmpty && kept.allSatisfy { $0.offset < editAt - CheckpointStore.editMargin })
         #expect(kept.contains { $0.offset > lineStart })
         await pump(0.3)
-        full = await FullPass.detached("javascript", painter.textView.string)
+        full = await FullPass.detached("javascript", painter.textView.string, brackets: true)
         await painter.paint(at: editAt)
         expectBandMatches(painter, full, "after edit (near)")
         let after = painter.colours(in: NSRange(location: editAt + 1, length: near.length))

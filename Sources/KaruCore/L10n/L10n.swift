@@ -144,6 +144,7 @@ public enum L10nKey: String, CaseIterable, Sendable {
     // Preferences.
     case prefTitle, prefModules, prefEditor
     case prefIndentWidthLabel, prefInsertSpaces, prefIndentRainbow, prefAutoClosePairs, prefCaretScrollMargin, prefFontSizeLabel
+    case prefBracketPairColours
     case prefAutoSaveOnFocusLoss
     case prefLanguageLabel, prefLanguageSystem
     // Settings window toolbar tabs and the Code page's module row label.

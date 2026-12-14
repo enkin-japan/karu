@@ -259,6 +259,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             $0.indentRainbowEnabled = IndentRainbow.defaultEnabled
             $0.autoClosePairsEnabled = AutoClosePairs.defaultEnabled
             $0.caretScrollMarginEnabled = CaretScrollMargin.defaultEnabled
+            $0.bracketPairColoursEnabled = BracketPairs.defaultEnabled
             $0.needsDisplay = true
         }
     }

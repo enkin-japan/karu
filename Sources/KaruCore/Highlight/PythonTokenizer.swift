@@ -33,6 +33,11 @@ public enum PythonTokenizer {
     }
     public struct State: Sendable, Equatable {
         var frames: [Frame] = []
+        /// Bracket nesting depth reached here (H3): the unclosed `(` `[` `{`
+        /// in code before this point — outside strings and comments, and in
+        /// an f-string field's expression (not its `{` / `}` delimiters or
+        /// format spec). Both scan modes count it the same way.
+        public internal(set) var bracketDepth: Int32 = 0
         public init() {}
     }
 
@@ -51,9 +56,13 @@ public enum PythonTokenizer {
         return state
     }
 
+    /// `brackets`, when given, is called with the offset and colour slot
+    /// (`BracketPairs.step`) of every bracket counted into `bracketDepth`.
     static func scan(_ line: String, language: LanguageDefinition, state: inout State,
-                     emit: Bool = true, limit: Int? = nil, start: Int = 0) -> [(range: NSRange, kind: TokenKind)] {
-        scan(line as NSString, subject: line, language: language, state: &state, emit: emit, limit: limit, start: start)
+                     emit: Bool = true, limit: Int? = nil, start: Int = 0,
+                     brackets: BracketPairs.Sink? = nil) -> [(range: NSRange, kind: TokenKind)] {
+        scan(line as NSString, subject: line, language: language, state: &state, emit: emit, limit: limit,
+             start: start, brackets: brackets)
     }
 
     /// `subject`: the same text as a `String` for the rules; needed only when
@@ -61,7 +70,7 @@ public enum PythonTokenizer {
     // swiftlint:disable:next function_body_length cyclomatic_complexity function_parameter_count
     private static func scan(_ ns: NSString, subject line: String?, language: LanguageDefinition,
                              state: inout State, emit: Bool, limit: Int?,
-                             start: Int) -> [(range: NSRange, kind: TokenKind)] {
+                             start: Int, brackets: BracketPairs.Sink? = nil) -> [(range: NSRange, kind: TokenKind)] {
         let length = min(limit ?? ns.length, ns.length)
         var result: [(range: NSRange, kind: TokenKind)] = []
         var i = min(start, length)
@@ -79,6 +88,11 @@ public enum PythonTokenizer {
         while i < length {
             if !emit, state.frames.isEmpty {
                 let next = ns.rangeOfCharacter(from: codeMarkers, options: [], range: NSRange(location: i, length: length - i))
+                // The code skipped here: its brackets count.
+                let codeEnd = next.location == NSNotFound ? length : next.location
+                if codeEnd > i {
+                    BracketPairs.count(in: ns, from: i, to: codeEnd, depth: &state.bracketDepth, sink: brackets)
+                }
                 guard next.location != NSNotFound else { break }
                 i = next.location
                 if unit(i) != 35 {
@@ -179,6 +193,10 @@ public enum PythonTokenizer {
                 if c == 33, state.frames[last].brackets.isEmpty, [UInt16(115),114,97].contains(unit(i + 1)) {
                     add(i, i + 2, .interpolationDelimiter); i += 2; continue
                 }
+                if BracketPairs.isBracket(c) {
+                    let slot = BracketPairs.step(c, depth: &state.bracketDepth)
+                    brackets?(i, slot)
+                }
                 if [UInt16(40),91,123].contains(c) { state.frames[last].brackets.append(c) }
                 if let open = state.frames[last].brackets.last,
                    (open == 40 && c == 41) || (open == 91 && c == 93) || (open == 123 && c == 125) {
@@ -187,12 +205,22 @@ public enum PythonTokenizer {
             }
             if emit, let line,
                let token = language.codeRuleSet.match(in: line, range: NSRange(location: i, length: length - i)) {
+                // Outside fields the state-only pass counts every bracket of
+                // the code, so this one counts those inside a rule token too.
+                if !inExpression {
+                    BracketPairs.count(in: ns, from: i, to: NSMaxRange(token.range), depth: &state.bracketDepth,
+                                       sink: brackets)
+                }
                 add(i, NSMaxRange(token.range), token.kind); i = NSMaxRange(token.range); continue
             }
             if identifier(c) {
                 repeat { i += 1 } while i < length && identifier(unit(i))
             } else {
                 if inExpression, c != 32 && c != 9 && c != 10 && c != 13 { add(i, i + 1, .punctuation) }
+                if emit, !inExpression, BracketPairs.isBracket(c) {
+                    let slot = BracketPairs.step(c, depth: &state.bracketDepth)
+                    brackets?(i, slot)
+                }
                 i += 1
             }
         }

@@ -37,6 +37,11 @@ public enum LexicalState: Sendable, Equatable {
 /// (almost every keystroke) therefore costs one chunk of rescanning, not the
 /// rest of the document. Only verified entries are ever resumed from.
 ///
+/// The highlighter's states also carry the bracket depth reached there
+/// (H3, `LexicalScanState.bracketDepth`, `PythonTokenizer.State.bracketDepth`),
+/// so "the same state" includes the depth: an edit that changes the bracket
+/// balance makes the later pending entries re-walk.
+///
 /// Invariant: every verified entry lies before the first boundary, every
 /// pending entry after it. Pure value type: no AppKit, `Sendable`.
 public struct CheckpointStore: Sendable {

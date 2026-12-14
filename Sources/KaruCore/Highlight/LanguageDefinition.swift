@@ -62,6 +62,11 @@ public enum TokenKind: Hashable, Sendable, CaseIterable {
     /// CDATA, YAML plain and block scalars: the string colour in Dark Modern,
     /// blue in Light Modern (`light_vs.json` scopes these apart).
     case markupValue
+    /// A bracket in code coloured by its pair's nesting depth, slots 0…4
+    /// cycling (H3, `BracketPairs`).
+    case bracket0, bracket1, bracket2, bracket3, bracket4
+    /// A closing bracket with no opener before it (H3).
+    case bracketUnmatched
     case plain
 }
 
